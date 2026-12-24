@@ -1,0 +1,738 @@
+-- EmberSoul Coffers: saved data (GPL-3.0, see Core.lua).
+--
+-- One account-wide table, EmberSoulCoffersDaylightDB. This file fills its
+-- defaults, knows which market (auction house) and character it is on, hands
+-- out the per-market and per-character tables, and prunes old price history a
+-- little each frame. Settings are not here (see ns.Opt in Core.lua), except how
+-- long daily prices are kept: that history belongs to the whole account.
+--
+-- The market is known for each character on its own: chars[key].market, with
+-- marketChosen = true when the player picked it by hand.
+--
+-- A price item is { m = lowest, q = listed, t = seen at, n = times seen,
+--   h = { day, min, qty, day, min, qty, ... },     daily points, ascending
+--   w = { week, min, qty, ... } }                  older weeks, ascending
+-- h holds a point only for a day whose numbers differ from the point before
+-- it; the days between, up to the day of t, have the earlier point's numbers.
+-- w has one entry for every week it covers.
+--
+-- Signals: DataReady(db) when the table is loaded, PlayerReady(me) once per
+-- login when character and market are known, MarketChanged(new, old),
+-- DataReset(what) after a reset ("prices" | "gold" | "shopping").
+
+local ADDON, ns = ...
+local Data = ns.Data
+
+Data.SCHEMA = 1          -- bump when the saved shape changes, and add a migration
+Data.ready = false       -- true once the saved table is loaded
+Data.readOnly = false    -- true when the saved table is newer than this code
+Data.db = nil
+
+Data.KEEP_WEEKS = 26     -- weekly points kept, before the daily ones
+Data.EXPIRE_DAYS = 180   -- items unseen this long are dropped (unless kept)
+Data.LEDGER_RING = 1000  -- newest gold entries kept for each character
+
+local DAY = 86400
+local floor, max, min = math.floor, math.max, math.min
+
+local db                 -- the same table as Data.db
+local me = {}            -- who is logged in: name, realm, class, classFile, faction, guid, region
+local charKey            -- this character's key, once found; fixed for the session
+local told = false       -- PlayerReady was fired
+local marketKey          -- the market this character is on, once known
+local chosen = false     -- the player picked it by hand
+
+local DEFAULTS = {
+    import = {},                 -- done, at, used (Import.lua)
+    history = { days = 90 },     -- days of daily prices kept
+    markets = {},
+    chars = {},
+    costBasis = {},              -- [itemID] = { qty, copper }
+    vendor = {},                 -- [itemID] = copper
+    rules = {},
+    ruleGroups = {},
+    ruleDefaults = { default = false, byClass = {} },
+    shopping = { recipes = {}, items = {}, removed = {}, pending = {} },
+    client = { deposit = {}, ahCutPct = 5, ahCutMeasured = false },
+}
+
+---------------------------------------------------------------------------
+-- Table helpers
+---------------------------------------------------------------------------
+
+function Data.CopyTable(t)
+    if type(t) ~= "table" then return t end
+    local out = {}
+    for k, v in pairs(t) do out[k] = Data.CopyTable(v) end
+    return out
+end
+
+-- Fills missing keys of saved from defaults, recursively. Never overwrites a
+-- saved value, except a non-table where the default is a table.
+function Data.Fill(saved, defaults)
+    for k, v in pairs(defaults) do
+        local cur = saved[k]
+        if cur == nil then
+            saved[k] = Data.CopyTable(v)
+        elseif type(v) == "table" then
+            if type(cur) ~= "table" then
+                saved[k] = Data.CopyTable(v)
+            else
+                Data.Fill(cur, v)
+            end
+        end
+    end
+    return saved
+end
+
+---------------------------------------------------------------------------
+-- Load
+---------------------------------------------------------------------------
+
+-- migrations[n] turns a version n-1 table into version n.
+local migrations = {}
+
+local function migrate(t)
+    local v = tonumber(t.version)
+    if not v then
+        t.version = Data.SCHEMA   -- a fresh table
+        return
+    end
+    for n = v + 1, Data.SCHEMA do
+        if migrations[n] then migrations[n](t) end
+        t.version = n
+    end
+end
+
+local function init()
+    local saved = EmberSoulCoffersDaylightDB
+    if type(saved) ~= "table" then
+        saved = {}
+        EmberSoulCoffersDaylightDB = saved
+    end
+    local v = tonumber(saved.version)
+    if v and v > Data.SCHEMA then
+        -- Work on a copy, so nothing we do is saved over newer data.
+        Data.readOnly = true
+        db = Data.CopyTable(saved)
+        ns.Print("your saved data comes from a newer version of the plugin. Nothing new is saved this session.")
+    else
+        db = saved
+        migrate(db)
+    end
+    Data.Fill(db, DEFAULTS)
+    Data.db = db
+    Data.ready = true
+    ns.Fire("DataReady", db)
+end
+
+-- With DaylightUI missing or refusing us the saved table is left untouched.
+if not ns.idle or ns.idle == "old" then
+    local function onAddonLoaded(_, name)
+        if name ~= ADDON then return end
+        ns.Off("ADDON_LOADED", onAddonLoaded)
+        init()
+    end
+    ns.On("ADDON_LOADED", onAddonLoaded, "data load")
+end
+
+---------------------------------------------------------------------------
+-- Who is logged in
+---------------------------------------------------------------------------
+
+local REGIONS = { [1] = "US", [2] = "KR", [3] = "EU", [4] = "TW", [5] = "CN" }
+
+local function clean(v)
+    if ns.IsSecret(v) or v == nil or v == "" then return nil end
+    return v
+end
+
+-- "US", "EU"..., or nil if the game won't say.
+function Data.Region()
+    local name = clean(GetCurrentRegionName and GetCurrentRegionName())
+    if type(name) == "string" then return name end
+    local id = clean(GetCurrentRegion and GetCurrentRegion())
+    return id and REGIONS[id] or nil
+end
+
+local function readIdentity()
+    me.name = clean((UnitName("player")))
+    me.realm = clean(GetNormalizedRealmName and GetNormalizedRealmName())
+    local className, classFile = UnitClass("player")
+    me.class = clean(className)
+    me.classFile = clean(classFile)
+    me.faction = clean((UnitFactionGroup("player")))
+    me.guid = clean((UnitGUID("player")))
+    me.region = Data.Region()
+end
+
+-- The logged-in character: { name, realm, class, classFile, faction, guid,
+-- region }. Fields may be nil. Do not modify.
+function Data.Me()
+    return me
+end
+
+---------------------------------------------------------------------------
+-- The market: one auction house for each ruleset in a region
+---------------------------------------------------------------------------
+
+-- key is stored, label is shown.
+Data.RULESETS = {
+    { key = "PvE", label = "PvE" },
+    { key = "PvP", label = "PvP" },
+    { key = "RP", label = "RP" },
+    { key = "RPvP", label = "RP PvP" },
+    { key = "Hardcore", label = "Hardcore" },
+}
+
+local function keyPart(s)
+    return (tostring(s or ""):gsub("[%s%-]", ""))
+end
+
+-- "US-PvE".
+function Data.MakeMarketKey(region, ruleset)
+    return keyPart(region or "??") .. "-" .. keyPart(ruleset or "PvE")
+end
+
+-- "US-RPvP" -> "US RP PvP", for the player.
+function Data.MarketLabel(key)
+    if type(key) ~= "string" then return "not known yet" end
+    local region, kind = key:match("^([^%-]*)%-(.+)$")
+    if not region then return key end
+    for _, r in ipairs(Data.RULESETS) do
+        if r.key == kind then kind = r.label end
+    end
+    return region .. " " .. kind
+end
+
+function Data.MarketKey()
+    return marketKey
+end
+
+-- True when the player set this character's market by hand.
+function Data.MarketChosen()
+    return chosen
+end
+
+-- The game's switch for each part of a ruleset, and the ruleset each mix of
+-- "pvp" and "rp" makes.
+-- UNVERIFIED: these switches are not in the generated docs for this build.
+local RULE_NAMES = { hardcore = "HardcoreRuleset", pvp = "PvPRuleset", rp = "RPRuleset" }
+local MIXES = { [0] = "PvE", [1] = "PvP", [2] = "RP", [3] = "RPvP" }
+
+-- Is one of those switches on? nil when this client doesn't have it.
+local function ruleOn(part)
+    local id = Enum and Enum.GameRule and Enum.GameRule[RULE_NAMES[part]]
+    if id == nil or not (C_GameRules and C_GameRules.IsGameRuleActive) then return nil end
+    return C_GameRules.IsGameRuleActive(id) and true or false
+end
+
+-- The ruleset the game says we are on, or nil when it doesn't say. A client
+-- with named realms has one auction house per realm, so its rules can't tell.
+local function gameRuleset()
+    local oneWorld = RegionalUniqueNamesEnabled and RegionalUniqueNamesEnabled()
+    if not oneWorld then return nil end
+    local pvp, rp = ruleOn("pvp"), ruleOn("rp")
+    if pvp == nil or rp == nil then return nil end
+    if ruleOn("hardcore") then return "Hardcore" end
+    return MIXES[(pvp and 1 or 0) + (rp and 2 or 0)]
+end
+
+-- The market key by the game's rules, or nil.
+function Data.GameMarket()
+    local kind = gameRuleset()
+    if not kind then return nil end
+    return Data.MakeMarketKey(Data.Region(), kind)
+end
+
+---------------------------------------------------------------------------
+-- The character's key
+---------------------------------------------------------------------------
+
+-- Finds this character's entry, else makes up a free key: name-realm, or
+-- name-market where the game gives no realm. The entry is found by the game's
+-- id for the character first, since the realm can read as empty on one login
+-- and not on the next, and two characters can share a first name. Entries
+-- copied from the old addon have no id: those go by name and class.
+local function findCharKey()
+    if not db or not me.name then return nil end
+    if me.guid then
+        for key, c in pairs(db.chars) do
+            if type(c) == "table" and c.guid == me.guid then return key end
+        end
+    end
+    local tail = me.realm or marketKey
+    local wanted = tail and (me.name .. "-" .. tail)
+    local best, bestSeen
+    for key, c in pairs(db.chars) do
+        if type(c) == "table" and c.guid == nil and c.name == me.name
+                and (c.class == nil or c.class == me.classFile)
+                and (c.realm == nil or me.realm == nil or c.realm == me.realm) then
+            local seen = (key == wanted) and math.huge or tonumber(c.lastSeen) or 0
+            if not best or seen > bestSeen then best, bestSeen = key, seen end
+        end
+    end
+    if best then return best end
+    if not wanted then return nil end
+    if not me.guid then return wanted end
+    local key, n = wanted, 1
+    while db.chars[key] do
+        n = n + 1
+        key = wanted .. "-" .. n
+    end
+    return key
+end
+
+-- This character's key in db.chars, or nil while it can't be told.
+function Data.CharKey()
+    if not charKey then charKey = findCharKey() end
+    return charKey
+end
+
+-- Everything that saves checks this first.
+function Data.CanWrite()
+    return Data.ready and not Data.readOnly and not ns.dead and not ns.idle
+        and marketKey ~= nil and Data.CharKey() ~= nil
+end
+
+---------------------------------------------------------------------------
+-- Per-character and per-market tables
+---------------------------------------------------------------------------
+
+-- This character's table, or nil. create = true makes it (only if CanWrite).
+function Data.Char(create)
+    local key = Data.CharKey()
+    if not key then return nil end
+    local c = db.chars[key]
+    if type(c) ~= "table" then
+        if not (create and Data.CanWrite()) then return nil end
+        c = {}
+        db.chars[key] = c
+    end
+    return c
+end
+
+local function touchChar()
+    if not Data.CanWrite() then return end
+    local c = Data.Char(true)
+    c.name = me.name
+    c.realm = me.realm or c.realm
+    c.class = me.classFile or c.class
+    c.faction = me.faction or c.faction
+    c.guid = me.guid or c.guid
+    c.market = marketKey
+    c.marketChosen = chosen or nil
+    c.lastSeen = time()
+end
+
+-- Characters on the current market, me first, then by name. c is nil for me
+-- until my table exists. Never creates a table.
+-- -> { { charKey, name, class (classFile), isMe, c }, ... }
+function Data.CharsOnMarket()
+    local out = {}
+    if not db then return out end
+    local market, myKey = Data.MarketKey(), Data.CharKey()
+    local function entry(key, c)
+        local mine = key == myKey
+        local name = c and type(c.name) == "string" and c.name or mine and me.name
+            or key:match("^([^%-]+)") or key
+        local class = c and type(c.class) == "string" and c.class or mine and me.classFile or nil
+        return { charKey = key, name = name, class = class, isMe = mine, c = c }
+    end
+    local others = {}
+    for key, c in pairs(db.chars) do
+        if key ~= myKey and type(key) == "string" and type(c) == "table"
+                and (c.market == nil or c.market == market) then
+            others[#others + 1] = entry(key, c)
+        end
+    end
+    table.sort(others, function(a, b)
+        if a.name ~= b.name then return a.name < b.name end
+        return a.charKey < b.charKey
+    end)
+    if myKey then
+        local mine = db.chars[myKey]
+        out[1] = entry(myKey, type(mine) == "table" and mine or nil)
+    end
+    for i = 1, #others do out[#out + 1] = others[i] end
+    return out
+end
+
+-- The current market's table { items }, or nil. create = true makes it (only
+-- if CanWrite).
+function Data.Market(create)
+    local key = Data.MarketKey()
+    if not key then return nil end
+    local m = db.markets[key]
+    if type(m) ~= "table" then
+        if not (create and Data.CanWrite()) then return nil end
+        m = {}
+        db.markets[key] = m
+    end
+    if type(m.items) ~= "table" then m.items = {} end
+    return m
+end
+
+---------------------------------------------------------------------------
+-- Client facts
+---------------------------------------------------------------------------
+
+-- The auction house's share of a sale, as a fraction (0.05).
+function Data.Cut()
+    local pct = db and tonumber(db.client.ahCutPct) or DEFAULTS.client.ahCutPct
+    return pct / 100
+end
+
+---------------------------------------------------------------------------
+-- Time
+---------------------------------------------------------------------------
+
+function Data.Day(t)
+    return floor((t or time()) / DAY)
+end
+
+function Data.Week(day)
+    return floor((day or Data.Day()) / 7)
+end
+
+---------------------------------------------------------------------------
+-- Pruning
+---------------------------------------------------------------------------
+
+local keepChecks = {}
+
+-- fn(itemID) -> true to keep the prices of an item nobody has seen for long.
+function Data.AddKeepCheck(fn)
+    keepChecks[#keepChecks + 1] = fn
+end
+
+function Data.IsKept(itemID)
+    for i = 1, #keepChecks do
+        if keepChecks[i](itemID) then return true end
+    end
+    return false
+end
+
+-- Puts one price into a weekly list: the week's lowest min and highest qty.
+local function foldWeek(list, week, minc, qty)
+    local i = #list - 2
+    while i >= 1 and list[i] > week do i = i - 3 end
+    if i >= 1 and list[i] == week then
+        if minc < list[i + 1] then list[i + 1] = minc end
+        if qty > list[i + 2] then list[i + 2] = qty end
+        return
+    end
+    table.insert(list, i + 3, week)
+    table.insert(list, i + 4, minc)
+    table.insert(list, i + 5, qty)
+end
+
+-- Folds an item's days before `cut` into weeks and drops weeks before
+-- `oldest`. The price that still held on `cut` becomes its first daily point,
+-- so the days after it read the same as before.
+local function foldItem(row, cut, oldest)
+    local h = row.h
+    local w = type(row.w) == "table" and row.w or {}
+    if type(h) == "table" and h[1] and h[1] < cut then
+        local lastDay = max(Data.Day(row.t), h[#h - 2] or 0)
+        local kept = {}
+        for i = 1, #h, 3 do
+            local day, minc, qty = h[i], h[i + 1], h[i + 2]
+            if day and minc and qty then
+                local nextDay = h[i + 3]
+                if day < cut then
+                    local last = max(day, min((nextDay or lastDay + 1) - 1, cut - 1))
+                    for week = max(Data.Week(day), oldest), Data.Week(last) do
+                        foldWeek(w, week, minc, qty)
+                    end
+                    if lastDay >= cut and (not nextDay or nextDay > cut) then
+                        kept[1], kept[2], kept[3] = cut, minc, qty
+                    end
+                else
+                    local n = #kept
+                    kept[n + 1], kept[n + 2], kept[n + 3] = day, minc, qty
+                end
+            end
+        end
+        row.h = kept
+    end
+    if w[1] and w[1] < oldest then
+        local kept = {}
+        for i = 1, #w, 3 do
+            if w[i] >= oldest then
+                local n = #kept
+                kept[n + 1], kept[n + 2], kept[n + 3] = w[i], w[i + 1], w[i + 2]
+            end
+        end
+        w = kept
+    end
+    row.w = w[1] and w or nil
+end
+
+-- How many days of daily prices are kept, on every market.
+function Data.HistoryDays()
+    return db and tonumber(db.history.days) or DEFAULTS.history.days
+end
+
+-- False when nothing may be saved.
+function Data.SetHistoryDays(days)
+    if not db or Data.readOnly or type(days) ~= "number" then return false end
+    db.history.days = floor(days)
+    return true
+end
+
+-- Prunes one market's history over many frames, then calls done().
+function Data.PruneMarket(marketKey, done)
+    if not Data.CanWrite() then return end
+    local m = db.markets[marketKey or Data.MarketKey()]
+    if type(m) ~= "table" or type(m.items) ~= "table" then
+        if done then done() end
+        return
+    end
+    local items, now = m.items, time()
+    local today = Data.Day(now)
+    local cut = today - max(14, Data.HistoryDays())
+    local oldest = Data.Week(cut) - Data.KEEP_WEEKS
+    return ns.SpreadPairs(items, 200, function(itemID, row)
+        local seenAt = type(row) == "table" and tonumber(row.t)
+        if not seenAt or (now - seenAt > Data.EXPIRE_DAYS * DAY and not Data.IsKept(itemID)) then
+            items[itemID] = nil
+            return
+        end
+        foldItem(row, cut, oldest)
+    end, done and function() done() end, "price clean-up")
+end
+
+-- Every market, the current one first.
+local function pruneAll()
+    local queue = { Data.MarketKey() }
+    for key in pairs(db.markets) do
+        if key ~= queue[1] then queue[#queue + 1] = key end
+    end
+    local i = 0
+    local function nextMarket()
+        i = i + 1
+        if queue[i] then Data.PruneMarket(queue[i], nextMarket) end
+    end
+    nextMarket()
+end
+
+-- Tidies this character's gold history: removes only parts the ledger can't
+-- read (days or sources that aren't tables, entries outside the ring). Day
+-- totals are kept for good.
+function Data.PruneLedger()
+    if not Data.CanWrite() then return end
+    local c = Data.Char(false)
+    local l = c and c.ledger
+    if type(l) ~= "table" then return end
+    if type(l.days) == "table" then
+        for day, d in pairs(l.days) do
+            if type(d) ~= "table" then
+                l.days[day] = nil
+            else
+                for src, s in pairs(d) do
+                    if type(s) ~= "table" then d[src] = nil end
+                end
+                if next(d) == nil then l.days[day] = nil end
+            end
+        end
+    end
+    local r = l.recent
+    if type(r) == "table" and type(r.list) == "table" then
+        local cap = Data.LEDGER_RING
+        for i in pairs(r.list) do
+            if type(i) ~= "number" or i < 1 or i > cap or i ~= floor(i) then r.list[i] = nil end
+        end
+        local pos = floor(tonumber(r.pos) or 0)
+        if pos < 0 or pos > cap then pos = 0 end
+        r.pos = pos
+    end
+end
+
+---------------------------------------------------------------------------
+-- Resets (the options' buttons). Each returns false when nothing may be saved.
+---------------------------------------------------------------------------
+
+-- Every market's price history.
+function Data.ResetPrices()
+    if not Data.CanWrite() then return false end
+    for key, m in pairs(db.markets) do
+        if type(m) == "table" and type(m.items) == "table" then
+            wipe(m.items)
+        else
+            db.markets[key] = nil
+        end
+    end
+    ns.Fire("DataReset", "prices")
+    ns.Fire("PricesUpdated", Data.MarketKey(), nil)
+    return true
+end
+
+-- Every character's gold history. Gold on hand and waiting mail stay.
+function Data.ResetGold()
+    if not Data.CanWrite() then return false end
+    for _, c in pairs(db.chars) do
+        if type(c) == "table" then c.ledger = nil end
+    end
+    ns.Fire("DataReset", "gold")
+    return true
+end
+
+function Data.ResetShopping()
+    if not Data.CanWrite() then return false end
+    for _, list in pairs(db.shopping) do
+        if type(list) == "table" then wipe(list) end
+    end
+    ns.Fire("DataReset", "shopping")
+    ns.Fire("ShoppingChanged")
+    return true
+end
+
+---------------------------------------------------------------------------
+-- Size
+---------------------------------------------------------------------------
+
+local memoryKB, memoryAt
+
+-- The plugin's memory in KB, our best sign of the saved data's size. Asking
+-- the game is slow, so the answer is kept for a minute.
+function Data.MemoryKB()
+    if not memoryAt or GetTime() - memoryAt > 60 then
+        UpdateAddOnMemoryUsage()
+        memoryKB = tonumber(GetAddOnMemoryUsage(ADDON)) or 0
+        memoryAt = GetTime()
+    end
+    return memoryKB
+end
+
+-- How many items have prices on the current market.
+function Data.CountItems()
+    local m, n = Data.Market(false), 0
+    if m then for _ in pairs(m.items) do n = n + 1 end end
+    return n
+end
+
+---------------------------------------------------------------------------
+-- Login: settling the market and the character
+---------------------------------------------------------------------------
+
+local function announce()
+    if told or not Data.MarketKey() or not Data.CharKey() then return end
+    told = true
+    ns.Fire("PlayerReady", me)
+    -- A little after login, when nothing else is busy.
+    ns.After(20, function()
+        if not Data.CanWrite() then return end
+        Data.PruneLedger()
+        pruneAll()
+    end, "clean-up")
+end
+
+-- Changes this character's market. byHand: the player picked it, so the game's
+-- own answer no longer changes it.
+function Data.SetMarket(key, byHand)
+    if not db or type(key) ~= "string" or key == "" then return false end
+    if byHand then chosen = true end
+    local old = marketKey
+    marketKey = key
+    touchChar()
+    if old ~= key then ns.Fire("MarketChanged", key, old) end
+    announce()
+    return true
+end
+
+-- Who is logged in, and the market this character was on last.
+local function recall()
+    readIdentity()
+    local c = Data.Char(false)
+    if not c or marketKey then return end
+    if type(c.market) == "string" then
+        marketKey, chosen = c.market, c.marketChosen == true
+    end
+end
+
+-- Takes the game's answer, unless the player picked a market. -> true if a
+-- market is settled for this character now.
+local settled = false
+local function settle()
+    if not db then return false end
+    if not me.name then recall() end
+    local key = chosen and marketKey or Data.GameMarket()
+    if key then
+        settled = true
+        Data.SetMarket(key)
+    end
+    return settled
+end
+
+-- Back to the game's answer. False when the game doesn't give one.
+function Data.UseGameMarket()
+    local key = Data.GameMarket()
+    if not db or not key then return false end
+    chosen = false
+    return Data.SetMarket(key)
+end
+
+-- The game never said: this character's last market, else ask. Never another
+-- character's, which can be on another auction house.
+local function settleAnyway()
+    if settle() then return end
+    if marketKey then return Data.SetMarket(marketKey) end
+    ns.Print("the game didn't say which auction house you're on. Type /coffers market PvE (or PvP, RP, RPvP, Hardcore).")
+end
+
+if not ns.idle then
+    ns.On("PLAYER_LOGIN", function()
+        recall()
+        ns.After(10, settleAnyway, "market fallback")
+    end, "data login")
+
+    -- The rules may not be in yet when the world appears, so wait a moment.
+    -- UNVERIFIED: that they are right by then. GAME_RULES_CHANGED corrects it.
+    local function soon() ns.Debounce("market", 1, settle, "market") end
+    ns.On("PLAYER_ENTERING_WORLD", soon, "market")
+    ns.On("GAME_RULES_CHANGED", soon, "market")
+
+    ns.RegisterSlash("market", function(rest)
+        rest = string.lower(rest or ""):gsub("[%s%-]", "")
+        if rest == "auto" then
+            if Data.UseGameMarket() then return ns.Print("market: %s, as the game says.", Data.MarketLabel(Data.MarketKey())) end
+            return ns.Print("the game doesn't say which auction house you're on.")
+        end
+        for _, r in ipairs(Data.RULESETS) do
+            if string.lower(r.key) == rest then
+                Data.SetMarket(Data.MakeMarketKey(Data.Region(), r.key), true)
+                return ns.Print("market set to %s.", Data.MarketLabel(Data.MarketKey()))
+            end
+        end
+        ns.Print("market: %s. To change it: /coffers market PvE, PvP, RP, RPvP, Hardcore or auto.",
+            Data.MarketLabel(Data.MarketKey()))
+    end, "show or set your auction house's ruleset")
+end
+
+---------------------------------------------------------------------------
+-- Probe
+---------------------------------------------------------------------------
+
+ns.Probe.Register("data", function(add)
+    if not db then return add("saved data not loaded") end
+    add("schema %s (code %d), read-only: %s, can write: %s", tostring(db.version), Data.SCHEMA,
+        tostring(Data.readOnly), tostring(Data.CanWrite()))
+    add("market: %s, by hand: %s, the game says: %s, region: %s", tostring(Data.MarketKey()),
+        tostring(Data.MarketChosen()), tostring(Data.GameMarket()), tostring(Data.Region()))
+    add("name '%s', realm '%s', key '%s'", tostring(me.name), tostring(me.realm), tostring(Data.CharKey()))
+    for key, m in pairs(db.markets) do
+        local items, numbers = 0, 0
+        for _, row in pairs(type(m) == "table" and type(m.items) == "table" and m.items or {}) do
+            items = items + 1
+            if type(row) == "table" then
+                numbers = numbers + #(type(row.h) == "table" and row.h or {}) + #(type(row.w) == "table" and row.w or {})
+            end
+        end
+        add("prices %s: %d items, %d history points", tostring(key), items, numbers / 3)
+    end
+    local names = {}
+    for _, e in ipairs(Data.CharsOnMarket()) do names[#names + 1] = e.name .. (e.isMe and "*" or "") end
+    add("characters here (* me): %s", #names > 0 and table.concat(names, ", ") or "none")
+    add("memory: %.1f MB; old data copied: %s", Data.MemoryKB() / 1024, tostring(db.import.done == true))
+end)

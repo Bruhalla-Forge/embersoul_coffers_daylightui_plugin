@@ -1,0 +1,11 @@
+<Bindings>
+	<!-- EmberSoul Coffers key bindings (GPL-3.0, see Core.lua). The game loads
+	     this file by its name, so it has no .toc line. Each binding clicks one
+	     hidden button made by ns.KeyButton, so a press is a real click: buying
+	     and posting are only allowed inside one. The names in the Key Bindings
+	     list are set in Core.lua. -->
+	<Binding name="CLICK EmberSoulCoffersDaylightBuyNextButton:LeftButton" category="BINDING_HEADER_EMBERSOULCOFFERSDAYLIGHT">
+	</Binding>
+	<Binding name="CLICK EmberSoulCoffersDaylightRepostNextButton:LeftButton" category="BINDING_HEADER_EMBERSOULCOFFERSDAYLIGHT">
+	</Binding>
+</Bindings>

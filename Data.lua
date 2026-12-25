@@ -673,18 +673,23 @@ function Data.UseGameMarket()
     return Data.SetMarket(key)
 end
 
--- The game never said: this character's last market, else ask. Never another
--- character's, which can be on another auction house.
-local function settleAnyway()
+-- The game hasn't said yet: this character's last market. With none, keep trying
+-- for a while, since its answer can come well after login, then ask the player.
+-- Never another character's market, which can be on another auction house.
+local FIRST_TRY, NEXT_TRY, LAST_TRY = 10, 5, 45      -- seconds after login
+local function settleAnyway(waited)
     if settle() then return end
     if marketKey then return Data.SetMarket(marketKey) end
+    if waited < LAST_TRY then
+        return ns.After(NEXT_TRY, function() settleAnyway(waited + NEXT_TRY) end, "market fallback")
+    end
     ns.Print("the game didn't say which auction house you're on. Type /coffers market PvE (or PvP, RP, RPvP, Hardcore).")
 end
 
 if not ns.idle then
     ns.On("PLAYER_LOGIN", function()
         recall()
-        ns.After(10, settleAnyway, "market fallback")
+        ns.After(FIRST_TRY, function() settleAnyway(FIRST_TRY) end, "market fallback")
     end, "data login")
 
     -- The rules may not be in yet when the world appears, so wait a moment.

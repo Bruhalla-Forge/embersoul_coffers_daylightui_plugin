@@ -8,7 +8,7 @@ A World of Warcraft addon for **WoW: Forever** (client 1.60.1, Interface 16001).
 
 It needs **DaylightUI 3.0.5 or newer** and does nothing without it. DaylightUI is made by a different author. This plugin is by **ExGadris**.
 
-This page describes version 0.2.0.
+This page describes version 0.2.1.
 
 ## What it does
 

@@ -16,6 +16,7 @@
 --     Kit.Chars() -> { { charKey, label, class, isMe }, ... } on this market, you first
 --     Kit.Known(charKey, chars) -> charKey, or nil when it isn't one of them
 --     Kit.CharMenu(owner, chars, current, onPick(charKey | nil))
+--     Kit.OnlyOne(chars) -> why there is only one to pick | nil
 --     Kit.Tip(owner, title, lines, anchor)   lines: texts, or { left, right }
 --     Kit.HideTip(owner), Kit.EntryTip(owner, entry, last line, anchor)
 --     Kit.Chip(parent, text, onClick, tip, where) -> chip; chip.tip: text or lines
@@ -124,11 +125,15 @@ function Kit.Chars()
 end
 
 function Kit.Known(charKey, chars)
-    if #chars < 2 then return nil end
     for _, c in ipairs(chars) do
         if c.charKey == charKey then return charKey end
     end
     return nil
+end
+
+-- Why there is only one to pick, or nil.
+function Kit.OnlyOne(chars)
+    return #chars < 2 and "Your other characters show up here once you've logged in on each of them with Coffers on." or nil
 end
 
 function Kit.CharMenu(owner, chars, current, onPick)
@@ -287,9 +292,10 @@ local function paintChips(chars)
         return chip
     end
     local wide = 0
-    if #chars > 1 then
+    if #chars > 0 then
         local all = charChip(1)
         all.charKey = nil
+        all.tip = Kit.OnlyOne(chars)
         Kit.Fit(all, "All characters", 200)
         wide = all:GetWidth()
         for i, c in ipairs(chars) do
@@ -302,7 +308,7 @@ local function paintChips(chars)
     local fits = wide + 12 <= left
     if not fits then row = {} end
     for i, chip in ipairs(V.chars) do
-        chip:SetShown(fits and #chars > 1 and i <= #chars + 1)
+        chip:SetShown(fits and #chars > 0 and i <= #chars + 1)
         chip.SetOn(chip.charKey == state.char)
     end
     V.menu:SetShown(not fits)

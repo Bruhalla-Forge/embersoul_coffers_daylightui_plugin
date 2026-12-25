@@ -24,7 +24,7 @@ local D, Data, Ledger = ns.D, ns.Data, ns.Ledger
 local Window = ns.Window
 
 local NAME = "EmberSoulCoffersDaylightWindow"
-local ICON = "Interface\\AddOns\\EmberSoul_Coffers_Daylight\\Media\\logo"
+local ICON = "Interface\\AddOns\\EmberSoul_Coffers_Daylight\\Media\\logo.png"
 local W, H = 960, 642
 local WAIT = 0.3          -- seconds a page waits for more changes before it is filled again
 

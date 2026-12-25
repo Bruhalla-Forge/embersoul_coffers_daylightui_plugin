@@ -59,7 +59,8 @@ local function paintChips(chars)
     for _, chip in ipairs(V.chips) do chip.FitWidth() end   -- the player's text size may have changed
     for _, chip in ipairs(V.views) do chip.SetOn(not state.source and chip.id == state.view) end
     for _, chip in ipairs(V.ranges) do chip.SetOn(chip.days == state.days) end
-    V.char:SetShown(#chars > 1)
+    V.char:SetShown(#chars > 0)
+    V.char.tip = Kit.OnlyOne(chars) or "Click to pick a character."
     local label = "All characters"
     for _, c in ipairs(chars) do
         if c.charKey == state.char then label = c.label end

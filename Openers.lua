@@ -14,8 +14,8 @@ if ns.idle then return end
 local API, D, Data, Ledger, Maths, Window = ns.API, ns.D, ns.Data, ns.Ledger, ns.Maths, ns.Window
 local me = ns.me
 
-local COIN = "Interface\\AddOns\\EmberSoul_Coffers_Daylight\\Media\\coin"
-local LOGO = "Interface\\AddOns\\EmberSoul_Coffers_Daylight\\Media\\logo"
+local COIN = "Interface\\AddOns\\EmberSoul_Coffers_Daylight\\Media\\coin.png"
+local LOGO = "Interface\\AddOns\\EmberSoul_Coffers_Daylight\\Media\\logo.png"
 local KEY = "emberSoulCoffers"      -- our icon's name in DaylightUI's icon rows
 local TEXT = "today"                -- our text's name in the info bar
 local LINE = "Open or close the Coffers window."

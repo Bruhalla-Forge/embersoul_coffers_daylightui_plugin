@@ -26,7 +26,7 @@ Made for **WoW: Forever**.
 - **What to make** shows who can craft each recipe and which materials are missing. Show only profitable recipes, ones you can craft now, or ones that sell at least 10 a day. One click puts the materials on your shopping list.
 
 ### The Ledger
-Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions, on every character you play. Look at your whole account or one character, in five views:
+Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions, on every character you play. Look at all your characters on this auction house or just one, in five views:
 
 | View | What it shows |
 |---|---|
@@ -38,8 +38,8 @@ Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail an
 
 - **Find anything.** Search by item, player, quest or note, pick a source or a zone, or hide small amounts. You can copy the list as text.
 - **See how you're doing.** Gold per hour this session, and how the days you're looking at compare with the ones before.
-- **Set a savings goal** for one character or all of them. The Overview shows how far along you are and about how many days are left.
-- **Make it yours.** Right-click an entry to move it to another source or add a note.
+- **Set a savings goal** for one character or all of them on this auction house. The Overview shows how far along you are and about how many days are left.
+- **Make it yours.** Right-click an entry to move it to another source or add a note. Archived entries can only be read.
 - **It remembers.** Each character's newest 10,000 entries are kept ready, or up to 50,000 if you like, and up to 60,000 for all your characters together. Older ones are packed away for a year, or for as long as you choose, and you can load them again to look back. Totals by day are kept for good.
 - Gold that changed while the plugin wasn't running is listed as **Not seen**, so the ledger can still match your real gold. The Ledger tab tells you whether it does.
 - DaylightUI's own ledger counts only mail and auctions, so the two show different totals.
@@ -107,6 +107,8 @@ Set these in the game's key bindings, under **EmberSoul Coffers**:
 - DaylightUI's profession window, for the shopping panel
 
 Gold tracking, tooltips and the Coffers window work without the last two.
+
+If DaylightMogul runs your auction house or professions instead of DaylightUI, what Coffers adds there is off. The rest still works.
 
 ## Installing
 

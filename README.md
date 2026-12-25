@@ -47,10 +47,10 @@ This page describes version 0.3.1.
 - **Days:** one line per day, week or month, with the biggest source of each.
 - **Items:** the items you choose to follow, with how many you bought and sold and what that earned and cost you.
 - **Characters:** gold on hand, earned, spent and net for each character.
-- The time range, the character and the source or zone you pick stay the same in every view. The title line compares the range with the one before it.
+- The time range, the character and the source or zone you pick are kept when you switch views. Items can't be split by zone, and Characters always lists everyone. The title line compares the range with the one before it.
 - **Gold per hour** for the current session, which a `/reload` doesn't restart.
 - Right-click an entry to move it to another source or give it a note. The amount can't be changed.
-- The newest 10,000 entries of each character are kept ready (1,000 to 50,000 in the options). Older ones are packed into an archive for a year, or as long as you choose, and **Load older entries** brings them back for as long as the window is open. All your characters together keep up to 60,000: past that, the oldest entries of characters you aren't playing are archived first. Totals by day are kept for good.
+- The newest 10,000 entries of each character are kept ready (1,000 to 50,000 in the options). Older ones are packed into an archive for a year, or as long as you choose, and **Load older entries** brings them back for as long as the window is open, to read, search and copy, not to change. All your characters together keep up to 60,000: past that, the oldest entries of characters you aren't playing are archived first. Totals by day are kept for good.
 
 The ledger counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions. DaylightUI's own ledger counts only mail and auctions, so the two show different totals.
 
@@ -100,13 +100,13 @@ In DaylightUI's options, in the **EmberSoul Coffers** section. They are saved in
 
 Gold tracking, tooltips and the Coffers window work without those two parts.
 
+If DaylightMogul runs your auction house or professions instead of DaylightUI, what Coffers adds there is off. The rest still works.
+
 ## Installing from this repo
 
 1. Install DaylightUI 3.0.5 or newer.
 2. Download or clone this repo into the Forever client's `Interface\AddOns` folder. The folder must be named `EmberSoul_Coffers_Daylight`, exactly like the `.toc` file, or the game won't load it. The repo has a different name, so rename the folder.
 3. Log in, or `/reload` if you're already in game.
-
-**Coming from the old, standalone EmberSoul Coffers?** Leave it on for the first login. The plugin copies its data, then asks you to switch the old addon off and `/reload`. It never changes the old addon's data.
 
 `README.md`, `CurseForge.md` and `.gitattributes` aren't part of the addon, and the game ignores them.
 
@@ -122,7 +122,7 @@ Gold tracking, tooltips and the Coffers window work without those two parts.
 | `Core.lua` | Start-up, chat output, events, the safety switches, settings, commands and key bindings |
 | `Daylight.lua` | The connection to DaylightUI: its windows, widgets, Sell and Buy tabs |
 | `Data.lua` | The saved data, and which market and character you're on |
-| `Import.lua` | The copy from the standalone EmberSoul Coffers |
+| `Import.lua` | Brings in existing Coffers data at login, if there is any |
 | `Options.lua` | The section in DaylightUI's options |
 | `Inventory.lua` | What you own in bags, bank and on other characters |
 | `Prices.lua` | The price history |

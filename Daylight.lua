@@ -52,7 +52,9 @@
 --             make = { line = fn(b) }          creates a row's pieces, once per row frame
 --             fill = { line = fn(b, data, cols) }   cols[id] = { x, w } in pixels
 --             onClick(b, data, index, button), onEnter(b, data), onLeave(b, data),
---             link(data) -> item link, top = 12, bottom = 12, right
+--             link(data) -> item link, top = 12, bottom = 12, right,
+--             key(data) -> what a row is known by | nil. With it win.Refill keeps the rows
+--                          in sight where they are, also when others came in above them
 --       columns: { id, text, width = px | fill = true, justify, sort = bool, highFirst, min }
 --       data rows: { kind = "line", ... }. kind "why" with text = "..." is a built-in text
 --             card. dim = true: not clickable. One make and fill per kind.
@@ -91,6 +93,10 @@
 --       The page is also filled again on every style change.
 --       Escape closes an open menu first, then the window. No secure frames in it: it has
 --       to open, move and close in a fight.
+--   D.Text(parent, size, justify) -> API.Text; a "RIGHT" one keeps the coins of its money in line
+--   D.Right(text, size) -> the same for a text that is only measured or handed on
+--   D.MoneyWide(page, most, write) -> px for a right-aligned column of money up to most copper
+--   D.EDGE_ROOM: what D.Stack and D.Table leave free at their right edge (s:Width() and t.head:Layout(w) count it in)
 --   D.Settings() -> our module's live saved table in the player's profile | nil before login
 --
 -- BUTTONS IN DAYLIGHTUI'S WINDOWS. icon is the full path of a picture. line: a second
@@ -371,6 +377,53 @@ function D.Money(copper, opts)
     return text
 end
 
+-- The game draws a text with several coins wider than it measures it: about 0.3 of the
+-- text's size for every coin after the first. Money at a right edge would hang over by
+-- that much. A blank piece behind the last coin takes it up, so the coins of all rows line up.
+local BLANK = "|TInterface\\Common\\spacer:1:"
+function D.Right(text, size)
+    if ns.IsSecret(text) or type(text) ~= "string" or text:find(BLANK, 1, true) then return text end
+    local _, coins = text:gsub("|T", "")
+    if coins < 2 then return text end
+    return text .. BLANK .. math.floor((coins - 1) * 0.3 * (size or 13) + 0.5) .. "|t"
+end
+
+function D.Text(parent, size, justify)
+    local fs = API.Text(parent, size, justify)
+    if justify == "RIGHT" then
+        local set = fs.SetText
+        fs.SetText = function(self, text)
+            local _, high = self:GetFont()
+            set(self, D.Right(text, type(high) == "number" and high > 0 and high or nil))
+        end
+    end
+    return fs
+end
+
+-- The px money up to `most` copper needs in a right-aligned column on this page, for its
+-- col.min. write(copper) -> text. No amount is wider than one of only eights; one with fewer
+-- digits can be, because small coins are left out of large short amounts.
+local rulers = setmetatable({}, { __mode = "k" })
+local COLUMN_MOST = 150          -- more than this isn't taken from the names beside it
+function D.MoneyWide(page, most, write)
+    local ruler = rulers[page]
+    if not ruler then
+        ruler = API.Text(page, "body", "LEFT")
+        ruler:SetWordWrap(false)
+        ruler:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)
+        ruler:SetAlpha(0)
+        rulers[page] = ruler
+    end
+    local _, high = ruler:GetFont()
+    local digits, wide = #string.format("%.0f", math.abs(most)), 0
+    for _, n in ipairs({ digits, math.min(digits, 6), math.min(digits, 4) }) do
+        ruler:SetText(D.Right(write(tonumber(("8"):rep(n))), type(high) == "number" and high > 0 and high or nil))
+        wide = math.max(wide, ruler:GetUnboundedStringWidth())
+    end
+    ruler:SetText("")
+    return math.min(COLUMN_MOST, math.ceil(wide * 1.08))   -- drawn a little wider than measured
+end
+
 function D.Ask(spec)
     if type(spec) ~= "table" or not isFn(Widgets.Ask) then return false end
     local no = spec.no
@@ -405,6 +458,47 @@ function D.Style(fn, where)
     return styleOn
 end
 
+-- What D.Stack and D.Table keep free at their right edge, where the game cuts off
+-- everything that sticks out: enough for three coins at the largest text size.
+D.EDGE_ROOM = 12
+local function stackRoom(stack)
+    if type(stack) ~= "table" or not isFn(stack.Width) then return stack end
+    local width = stack.Width
+    stack.Width = function(self) return math.max(1, width(self) - D.EDGE_ROOM) end
+    return stack
+end
+-- A table's rows cut off at their own edge, so its columns end before it.
+local function tableRoom(t)
+    local head = type(t) == "table" and t.head
+    if type(head) ~= "table" or not isFn(head.Layout) then return t end
+    local layout = head.Layout
+    head.Layout = function(self, width)
+        if type(width) ~= "number" then width = self:GetWidth() or 0 end
+        return layout(self, math.max(1, width - D.EDGE_ROOM))
+    end
+    return t
+end
+
+-- The amounts in DaylightUI's own headings and lines.
+local function coinsInLine(stack)
+    if type(stack) ~= "table" then return stack end
+    if isFn(stack.Section) then
+        local section = stack.Section
+        stack.Section = function(self, label, opts)
+            if type(opts) == "table" then opts.value = D.Right(opts.value) end
+            return section(self, label, opts)
+        end
+    end
+    if isFn(stack.Line) then
+        local line = stack.Line
+        stack.Line = function(self, spec)
+            if type(spec) == "table" then spec.value, spec.subValue = D.Right(spec.value), D.Right(spec.subValue, 12) end
+            return line(self, spec)
+        end
+    end
+    return stack
+end
+
 local lists = {}         -- { parent, stack | table }: what scrolls, for win.Refill
 local function scrolls(parent, kind, list)
     if type(list) == "table" then lists[#lists + 1] = { parent = parent, [kind] = list } end
@@ -412,10 +506,13 @@ local function scrolls(parent, kind, list)
 end
 
 function D.Table(parent, opts)
-    if isFn(Parts.Table) then return scrolls(parent, "table", Parts.Table(parent, opts or {})) end
+    if not isFn(Parts.Table) then return nil end
+    local t = scrolls(parent, "table", tableRoom(Parts.Table(parent, opts or {})))
+    if type(t) == "table" and opts and isFn(opts.key) then lists[#lists].key = opts.key end
+    return t
 end
 function D.Stack(parent, opts)
-    if isFn(Parts.Stack) then return scrolls(parent, "stack", Parts.Stack(parent, opts)) end
+    if isFn(Parts.Stack) then return scrolls(parent, "stack", coinsInLine(stackRoom(Parts.Stack(parent, opts)))) end
 end
 function D.ColumnHead(parent, cols, onSort)
     if isFn(Widgets.ColumnHead) then return Widgets.ColumnHead(parent, cols, onSort) end
@@ -450,17 +547,50 @@ local function inside(frame, page)
     return false
 end
 
+-- The rows of a table that are in sight: { first = index, at = { [key] = px from the top edge } }.
+local function rowsInSight(t, key)
+    local rows, tops, sight = t.rows, t.tops, { at = {} }
+    if type(rows) ~= "table" or type(tops) ~= "table" or not isFn(t.ViewHeight) then return nil end
+    local bottom = t.at + t:ViewHeight()
+    for i, row in ipairs(rows) do
+        local top = tops[i]
+        if not top or top >= bottom then break end
+        if (tops[i + 1] or bottom) > t.at then
+            local k = key(row)
+            sight.first = sight.first or i
+            if k ~= nil and not sight.at[k] then sight.at[k] = top - t.at end
+        end
+    end
+    return sight.first and sight or nil
+end
+
+-- Where to scroll so that one of these rows stands where it stood, or nil when all are gone.
+local function sameSpot(t, key, sight)
+    local rows, n = t.rows, #t.rows
+    local start = math.min(sight.first, n + 1)
+    -- New rows mostly come in on top, so the old ones are further down.
+    for step = 0, n - 1 do
+        local i = (start - 1 + step) % n + 1
+        local k = key(rows[i])
+        local from = k ~= nil and sight.at[k]
+        if from then return math.max(0, t.tops[i] - from) end
+    end
+end
+
 -- Runs fn and puts every list on the page back to where it was scrolled.
 local function keepScroll(page, fn)
     local was = {}
     for _, l in ipairs(lists) do
         if inside(l.parent, page) then
             local at = l.stack and try(l.stack.Scrolled, l.stack) or l.table and l.table.at
-            if type(at) == "number" and at > 0 then was[#was + 1] = { l = l, at = at } end
+            if type(at) == "number" and at > 0 then
+                was[#was + 1] = { l = l, at = at, sight = l.key and try(rowsInSight, l.table, l.key) }
+            end
         end
     end
     fn()
     for _, w in ipairs(was) do
+        if w.sight then w.at = try(sameSpot, w.l.table, w.l.key, w.sight) or w.at end
         if w.l.stack then
             try(w.l.stack.ScrollTo, w.l.stack, w.at)
         elseif w.l.table.at ~= w.at then

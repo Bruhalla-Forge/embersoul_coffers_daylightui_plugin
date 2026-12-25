@@ -201,6 +201,7 @@ local function convertChar(c)
     local out = {}
     for _, field in ipairs(CHAR_FIELDS) do out[field] = copy(c[field]) end
     out.market = marketKey(c.market)
+    Data.UpgradeLedger(out.ledger)   -- the old addon saves its entries the way version 1 did
     return out
 end
 

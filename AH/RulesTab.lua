@@ -64,7 +64,7 @@ local function ink(fs, role)
 end
 
 local function text(parent, size, role, words, justify)
-    local fs = API.Text(parent, size, justify or "LEFT")
+    local fs = D.Text(parent, size, justify or "LEFT")
     fs:SetWordWrap(false)
     ink(fs, role)
     if words then fs:SetText(words) end
@@ -1012,14 +1012,19 @@ local function paintExpiredFoot()
 end
 
 local function paintExpired(rows)
-    local list = {}
+    local list, was, now = {}, 0, 0
     foot.unsure = false
     for _, r in ipairs(rows) do
         local line = type(r) == "table" and expiredLine(r) or nil
         if line then
             list[#list + 1] = line
+            was, now = max(was, line.was or 0), max(now, line.now or 0)
             foot.unsure = foot.unsure or r.unsure == true
         end
+    end
+    for _, col in ipairs(EXPIRED_COLS) do
+        if col.id == "was" then col.min = D.MoneyWide(V.expired, was, D.Money) end
+        if col.id == "now" then col.min = D.MoneyWide(V.expired, now, D.Money) end
     end
     V.expTable:SetRows(list, true)
     V.expEmpty:SetShown(#list == 0)

@@ -135,7 +135,7 @@ local function ink(fs, role)
 end
 
 local function newText(parent, size, justify)
-    local fs = API.Text(parent, size, justify or "LEFT")
+    local fs = D.Text(parent, size, justify or "LEFT")
     fs:SetWordWrap(false)
     return fs
 end

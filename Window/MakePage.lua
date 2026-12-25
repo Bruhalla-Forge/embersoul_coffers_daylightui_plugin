@@ -69,7 +69,7 @@ local function ink(fs, role)
 end
 
 local function newText(parent, size, justify)
-    local fs = API.Text(parent, size, justify or "LEFT")
+    local fs = D.Text(parent, size, justify or "LEFT")
     fs:SetWordWrap(false)
     return fs
 end
@@ -558,8 +558,9 @@ paint = function()
     end
     shownRow = row
 
-    local list = {}
+    local list, most = {}, { cost = 0, sell = 0, profit = 0 }
     for i, r in ipairs(rows) do
+        for id, n in pairs(most) do most[id] = max(n, math.abs(r[id] or 0)) end
         local data = rowOf[r.recipeID]
         if not data then
             data = { kind = "line" }
@@ -567,6 +568,11 @@ paint = function()
         end
         data.row = r
         list[i] = data
+    end
+    for _, col in ipairs(COLS) do
+        if most[col.id] then
+            col.min = D.MoneyWide(V.page, most[col.id], function(copper) return short(col.id == "profit" and -copper or copper) end)
+        end
     end
     V.table:SetRows(list, true)
     V.table:Pick(at)

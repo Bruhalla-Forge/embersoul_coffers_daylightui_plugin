@@ -8,7 +8,7 @@
 local ADDON, ns = ...
 if ns.idle then return end
 
-local API, Data = ns.API, ns.Data
+local API, D, Data, Ledger = ns.API, ns.D, ns.Data, ns.Ledger
 
 -- disabled = off("tooltip.on"): the row is dimmed while that switch is off.
 local function off(key)
@@ -34,7 +34,7 @@ local function infoRow(label, value)
             row.coffersName = API.Text(row, "body", "LEFT")
             row.coffersName:SetPoint("LEFT", row, "LEFT", ROW_PAD, 0)
             row.coffersName:SetText(label)
-            row.coffersValue = API.Text(row, "body", "RIGHT")
+            row.coffersValue = D.Text(row, "body", "RIGHT")
             row.coffersValue:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD, 0)
         end,
         update = function(row)
@@ -89,6 +89,30 @@ local marketRow = {
     end,
     height = function() return 34 end,
 }
+
+-- 12345 -> "12,345"
+local function count(n)
+    local text, more = string.format("%.0f", n), nil
+    repeat
+        text, more = text:gsub("^(%d+)(%d%d%d)", "%1,%2")
+    until more == 0
+    return text
+end
+
+local function keptText() return count(Ledger.ArchiveInfo(nil).kept) end
+
+local function archivedText()
+    local info = Ledger.ArchiveInfo(nil)
+    return count(info.archived) .. (info.bad > 0 and ", " .. count(info.bad) .. " damaged" or "")
+end
+
+-- Archiving takes a moment after the limit was changed.
+ns.Listen("ArchiveChanged", function()
+    ns.Debounce("options ledger entries", 0.2, API.RefreshOptions, "options ledger entries")
+end, "options ledger entries")
+
+local ARCHIVE_WORDS = { [90] = "3 months", [180] = "6 months", [365] = "1 year", [730] = "2 years", [0] = "Forever" }
+local ARCHIVE_ORDER = { 90, 180, 365, 730, 0 }
 
 local function sizeText()
     return string.format("about %.1f MB (estimate)", Data.MemoryKB() / 1024)
@@ -229,6 +253,19 @@ local data = {
         { label = "Gold tracking", items = {
             { type = "toggle", key = "ledger.on", label = "Track gold",
               desc = "Records every gold change and where it came from. While it's off, changes aren't recorded." },
+            { type = "toggle", key = "ledger.group", label = "Group small loot",
+              desc = "In the Ledger's List, loot from the same hour and zone is one line that opens with a click." },
+        } },
+        -- Both of these are saved with the ledger they apply to, like the days of prices below.
+        { label = "Ledger entries", items = {
+            { type = "slider", label = "Ledger entries kept", min = Data.KEEP_MIN, max = Data.KEEP_MAX, step = 1000, onRelease = true,
+              get = Data.LedgerKeep, set = Data.SetLedgerKeep, default = function() return 10000 end,
+              desc = "For each character. Older entries aren't lost: they are archived, and Load older entries in the List opens them again. All your characters together keep up to 60,000: past that, the oldest ones of characters you aren't playing are archived first. More entries need more memory and make your login slower. The graphs and totals by day always count everything." },
+            { type = "dropdown", label = "Keep archived entries for", values = ARCHIVE_WORDS, order = ARCHIVE_ORDER,
+              get = Data.ArchiveDays, set = Data.SetArchiveDays, default = function() return 365 end,
+              desc = "Entries older than this are deleted from the archive. Totals by day stay for good. A shorter time takes effect at your next login and can't be undone." },
+            infoRow("Kept on this auction house", keptText),
+            infoRow("Archived", archivedText),
         } },
         { label = "Price history", items = {
             -- Saved with the prices it applies to, not in the profile. UNVERIFIED: get
@@ -244,8 +281,8 @@ local data = {
             resetButton("prices", "Price history", "Deletes every price seen so far, on every market.",
                 "Delete all price history? This can't be undone.",
                 "price history deleted.", Data.ResetPrices),
-            resetButton("gold", "Gold history", "Deletes the gold history of all your characters.",
-                "Delete the gold history of all your characters? This can't be undone.",
+            resetButton("gold", "Gold history", "Deletes the gold history of all your characters, the archive too. Your savings goal and the items you follow stay.",
+                "Delete the gold history of all your characters, the archive too? This can't be undone.",
                 "gold history deleted.", Data.ResetGold),
             resetButton("shopping", "Shopping list", "Empties your shopping list.",
                 "Empty your shopping list? This can't be undone.",

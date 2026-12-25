@@ -8,7 +8,7 @@ A World of Warcraft addon for **WoW: Forever** (client 1.60.1, Interface 16001).
 
 It needs **DaylightUI 3.0.5 or newer** and does nothing without it. DaylightUI is made by a different author. This plugin is by **ExGadris**.
 
-This page describes version 0.2.2.
+This page describes version 0.3.0.
 
 ## What it does
 
@@ -17,7 +17,7 @@ This page describes version 0.2.2.
 - A rule can have a **price floor**: a share of the usual price, a fixed amount, what the item cost you to buy or craft, or what a vendor pays. Under the floor the item is held, or posted at the floor, as you choose.
 - Give a rule to single items, to a whole item type, or to everything. Six ready-made rules are there to start from.
 - No rule applies until you pick one, and a price you type always wins. DaylightUI still does the searching, confirming and posting.
-- The **Expired** list on the Rules tab shows what came back unsold. **Repost next** posts them again, one item at a time.
+- The **Expired** list on the Rules tab shows what came back unsold. The **Repost** button posts them again, one item at a time.
 - A line in chat when someone undercuts one of your auctions, while the auction window is open.
 
 ### Shopping list
@@ -34,11 +34,23 @@ This page describes version 0.2.2.
 
 | Tab | What it shows |
 |---|---|
-| **Overview** | Gold on hand, today, the last 30 days and gold on the market, gold over time, where it came from and went, and your best moves right now |
-| **Ledger** | Where your gold came from and went, by character and time: daily bars, totals by source, the newest 1,000 entries of each character, and copy as text |
+| **Overview** | Gold on hand, today, the last 30 days and gold on the market, gold over time, where it came from and went, your best moves right now, and a savings goal if you set one |
+| **Ledger** | Where your gold came from and went, in five views: List, Graph, Days, Items and Characters |
 | **Prices** | One item's price history, how many were listed, sales per day, the cheapest and most expensive days of the week, and your own sales |
 | **What to make** | The recipes of all your characters on this market, with cost, sale price, profit and sales per day |
 | **Shopping** | The same shopping list, wherever you are |
+
+### The ledger
+
+- **List:** every entry, with bars and totals by source or by zone. Search it by item, player, quest or note, hide small amounts, and copy it as text. Small loot from the same hour and zone is one line that opens up.
+- **Graph:** earned and spent, or your gold over time, by day, week or month. Click a bar to see its entries.
+- **Days:** one line per day, week or month, with the biggest source of each.
+- **Items:** the items you choose to follow, with how many you bought and sold and what that earned and cost you.
+- **Characters:** gold on hand, earned, spent and net for each character.
+- The time range, the character and the source or zone you pick stay the same in every view. The title line compares the range with the one before it.
+- **Gold per hour** for the current session, which a `/reload` doesn't restart.
+- Right-click an entry to move it to another source or give it a note. The amount can't be changed.
+- The newest 10,000 entries of each character are kept ready (1,000 to 50,000 in the options). Older ones are packed into an archive for a year, or as long as you choose, and **Load older entries** brings them back for as long as the window is open. All your characters together keep up to 60,000: past that, the oldest entries of characters you aren't playing are archived first. Totals by day are kept for good.
 
 The ledger counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions. DaylightUI's own ledger counts only mail and auctions, so the two show different totals.
 
@@ -117,6 +129,7 @@ Gold tracking, tooltips and the Coffers window work without those two parts.
 | `Disenchant.lua` | What items disenchant into |
 | `Recipes.lua` | Every character's recipes, and what they cost to make |
 | `Rules.lua` | Selling rules |
+| `Archive.lua` | Packs and unpacks old ledger entries |
 | `Ledger.lua` | Gold tracking |
 | `MailWatch.lua` | Tells the ledger what gold in the mail is for |
 | `ShoppingList.lua` | The shopping list |
@@ -130,8 +143,14 @@ Gold tracking, tooltips and the Coffers window work without those two parts.
 | `Craft/Pane.lua` | The panel on the profession window |
 | `Window/Window.lua` | The Coffers window |
 | `Window/Maths.lua` | The numbers behind its pages |
+| `Window/Goal.lua` | The savings goal |
 | `Window/Overview.lua` | The Overview page |
-| `Window/LedgerPage.lua` | The Ledger page |
+| `Window/LedgerPage.lua` | The Ledger page around its views |
+| `Window/LedgerList.lua` | The List view |
+| `Window/LedgerGraph.lua` | The Graph view |
+| `Window/LedgerDays.lua` | The Days view |
+| `Window/LedgerItems.lua` | The Items view |
+| `Window/LedgerChars.lua` | The Characters view |
 | `Window/PricesPage.lua` | The Prices page |
 | `Window/MakePage.lua` | The What to make page |
 | `Window/ShoppingPage.lua` | The Shopping page |

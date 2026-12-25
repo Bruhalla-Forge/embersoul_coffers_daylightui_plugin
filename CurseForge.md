@@ -16,8 +16,8 @@ Made for **WoW: Forever**.
 
 | Tab | What it's for |
 |---|---|
-| **Overview** | Gold on hand for all your characters on this auction house, today, the last 30 days and gold on the market. A chart of your gold over time, and where it came from and went |
-| **Ledger** | Your gold by source, character and time, with daily bars and totals. Lists the newest 1,000 entries of each character, and copies them as text |
+| **Overview** | Gold on hand for all your characters on this auction house, today, the last 30 days and gold on the market. A chart of your gold over time, where it came from and went, and a savings goal if you want one |
+| **Ledger** | Every bit of gold in and out, as a list, a graph, by day, by item or by character |
 | **Prices** | Any item's price history, how many were listed, sales per day, how much the price swings, and its cheapest and most expensive days of the week. Your best earners, too |
 | **What to make** | Your characters' recipes, ranked by profit and how fast they sell |
 | **Shopping** | Your shopping list, wherever you are |
@@ -27,6 +27,11 @@ Made for **WoW: Forever**.
 
 ### Gold tracking
 - Counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions, on every character you play.
+- **Five views:** a List of every entry, a Graph, Days (or weeks, or months), Items you choose to follow, and Characters. Look at your whole account or one character.
+- **Find anything:** search by item, player, quest or note, pick a source or a zone, or hide small amounts. Small loot from the same hour and zone is one line that opens up.
+- **See how you're doing:** gold per hour this session, this week against the week before, and a **savings goal** that tells you about how many days are left.
+- **Make it yours:** right-click an entry to move it to another source or add a note.
+- **It remembers.** The newest 10,000 entries of each character are kept ready, or up to 50,000 if you like, and 60,000 for all your characters together. Older ones are packed away for a year, or for as long as you choose, and you can load them again when you want to look back. Totals by day are kept for good.
 - Gold that changed while the plugin wasn't running is listed as **Not seen**, so the ledger can still match your real gold. The Ledger tab tells you whether it does.
 - DaylightUI's own ledger counts only mail and auctions, so the two show different totals.
 
@@ -35,7 +40,7 @@ Made for **WoW: Forever**.
 - Set a **price floor**: a share of the usual price, a fixed amount, what the item cost you to buy or craft, or what a vendor pays. Below it, the item is held or posted at the floor, whichever you choose.
 - Give rules to single items, to a whole item type, or to everything. Start from six ready-made rules or make your own.
 - **No rule applies until you pick one**, and a price you type always wins.
-- See what came back unsold and post it again with **Repost next**, one item at a time.
+- See what came back unsold and post it again with the **Repost** button, one item at a time.
 - Get a line in chat when someone undercuts one of your auctions.
 
 ### Shopping list

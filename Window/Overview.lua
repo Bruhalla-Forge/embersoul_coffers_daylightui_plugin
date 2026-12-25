@@ -2,7 +2,8 @@
 --
 -- Four numbers on top. Left: gold over time, where it came from and what it went to;
 -- a click on a bar opens the Ledger with that source and range. Right: the best moves
--- right now, each with the button that takes you there, and the newest entries.
+-- right now, each with the button that takes you there, and the newest entries. With a
+-- savings goal (Goal.lua) a line under the numbers shows how far along it is.
 --
 -- Also the small pieces this page and the Ledger page share:
 --   Window.Kit
@@ -30,6 +31,7 @@ if ns.idle then return end
 
 local API, D, Data, Ledger = ns.API, ns.D, ns.Data, ns.Ledger
 local Charts, Maths, Shopping, Window = ns.Charts, ns.Maths, ns.Shopping, ns.Window
+local Goal = ns.Goal
 
 local EDGE = 16
 local CHIPS_Y = 60
@@ -52,7 +54,7 @@ end
 local ink = Kit.Ink
 
 function Kit.Text(parent, size, justify)
-    local fs = API.Text(parent, size, justify or "LEFT")
+    local fs = D.Text(parent, size, justify or "LEFT")
     fs:SetWordWrap(false)
     return fs
 end
@@ -239,13 +241,14 @@ end
 
 local TILES_Y = 94
 local TOP = 144                -- where the two columns begin
+local GOAL_Y = 142             -- the savings goal, when there is one; the columns then begin under it
 local RIGHT_W = 388
 local GAP = 20                 -- between the columns, and between the two bar lists
 local BARS, BAR_ROW = 7, 24    -- most rows of a bar list, and one's height
 local AROUND_CHART = 236       -- the headings and bar lists under the chart
 local CHART_MIN = 130
 local MOVE_H, LINE_H = 38, 32
-local RECENT = 6
+local RECENT, RECENT_GOAL = 6, 5   -- newest entries, and with a savings goal on the page
 local COIN = "Interface\\Icons\\inv_misc_coin_01"
 local COINS = "Interface\\Icons\\inv_misc_coin_02"
 local NOTE = "Interface\\Icons\\INV_Misc_Note_02"
@@ -378,6 +381,23 @@ local function paintTiles(chars)
 
     set(4, D.Money(Ledger.OnMarket(char)), "On the market", nil,
         { "The total asking price of your active auctions, before the auction house cut." })
+end
+
+---------------------------------------------------------------------------
+-- The savings goal
+---------------------------------------------------------------------------
+
+-- Its line, or the link to set one. The two columns begin under it.
+local function paintGoal()
+    local p = Goal.Progress()
+    V.goal:SetShown(p ~= nil)
+    V.setGoal:SetShown(p == nil)
+    if p then V.goal.Paint(p) else V.setGoal.SetLabel("Set a savings goal") end
+    local top = p and GOAL_Y + V.goal.HEIGHT + 10 or TOP
+    if V.top == top then return end
+    V.top = top
+    V.rightSide:SetPoint("TOPRIGHT", V.page, "TOPRIGHT", -EDGE, -top)
+    V.leftSide:SetPoint("TOPLEFT", V.page, "TOPLEFT", EDGE, -top)
 end
 
 ---------------------------------------------------------------------------
@@ -548,7 +568,7 @@ local function paintLeft()
     local _, high = Kit.Size(V.page)
     local chart = s:Piece("chart", function(parent)
         return Charts.Line(parent, { legend = false, empty = "Your gold over time shows here after a day or two of play." })
-    end, math.max(CHART_MIN, math.floor(high - TOP - 12 - AROUND_CHART)))
+    end, math.max(CHART_MIN, math.floor(high - V.top - 12 - AROUND_CHART)))
     local points = {}
     for i, p in ipairs(Ledger.Series(state.char, days)) do points[i] = { p.x, p.gold } end
     chart:Set({ { points = points, role = "accent", label = "Gold" } })
@@ -595,10 +615,11 @@ local function paintRight(chars)
     V.moves = {}
     for i, key in ipairs(MOVES) do V.moves[i] = s:Piece("move", makeMove, MOVE_H, 2, key) end
     s:Section("Recent activity", { action = { text = "Open the ledger", onClick = guard(function() ledger() end, "ledger link") } })
-    local list = Ledger.Recent(state.char, RECENT)
+    local list = Ledger.Recent(state.char, V.goal:IsShown() and RECENT_GOAL or RECENT)
     for _, e in ipairs(list) do recentLine(s, e, not state.char and #chars > 1) end
     if #list == 0 then
-        s:Text(ns.Opt("ledger.on") == false and TRACKING_OFF
+        s:Text(Ledger.ArchiveInfo(state.char).archived > 0 and "These entries are archived. You can load them at the end of the Ledger's List."
+            or ns.Opt("ledger.on") == false and TRACKING_OFF
             or "Nothing recorded yet. Loot, sell or buy something and it shows here.", { color = API.Colors().LABEL, size = 12 })
     end
     s:End()
@@ -623,6 +644,7 @@ paint = function()
     ink(V.meta, off and "WARN" or "LABEL")
     paintChips(chars)
     paintTiles(chars)
+    paintGoal()
     paintLeft()
     paintRight(chars)
 end
@@ -692,17 +714,28 @@ local function build(page)
 
     local right = CreateFrame("Frame", nil, page)
     right:SetWidth(RIGHT_W)
-    right:SetPoint("TOPRIGHT", page, "TOPRIGHT", -EDGE, -TOP)
     right:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -EDGE, 12)
     local left = CreateFrame("Frame", nil, page)
-    left:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -TOP)
     left:SetPoint("BOTTOMRIGHT", right, "BOTTOMLEFT", -GAP, 0)
+    V.leftSide, V.rightSide = left, right
+    V.goal = Goal.Strip(page)
+    V.goal.window = page.win
+    V.goal:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -GOAL_Y)
+    V.goal:SetPoint("TOPRIGHT", page, "TOPRIGHT", -EDGE, -GOAL_Y)
+    V.setGoal = API.Link(page)
+    V.setGoal:SetPoint("TOPRIGHT", page, "TOPRIGHT", -EDGE, -12)
+    V.setGoal:SetScript("OnClick", guard(function() Goal.Open(page.win) end, "savings goal link"))
+    ns.HookScript(V.setGoal, "OnEnter", function(self)
+        Kit.Tip(self, "Set a savings goal", "Pick an amount to save up for. This page then shows how far along you are and about how long it still takes.")
+    end, "overview savings goal link")
+    ns.HookScript(V.setGoal, "OnLeave", Kit.HideTip, "overview savings goal link")
     V.left = D.Stack(left, { top = 0, bottom = 0, side = 0 })
     V.right = D.Stack(right, { top = 0, bottom = 0, side = 0 })
 
     -- Crafts, deals and your gold are only watched while someone looks.
     ns.HookScript(page, "OnHide", function()
         Maths.WatchMoves(false)
+        Goal.Close()
         ns.Off("PLAYER_MONEY", moneyChanged)
     end, "overview hidden")
 end
@@ -716,5 +749,5 @@ Window.AddPage("overview", {
         end
         paint()
     end,
-    signals = { "LedgerChanged", "AuctionsChanged", "SettingsChanged" },
+    signals = { "LedgerChanged", "AuctionsChanged", "SettingsChanged", "GoalChanged" },
 })

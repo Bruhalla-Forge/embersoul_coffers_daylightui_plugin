@@ -57,7 +57,7 @@ local function ink(fs, role)
 end
 
 local function newText(parent, size, justify)
-    local fs = API.Text(parent, size, justify or "LEFT")
+    local fs = D.Text(parent, size, justify or "LEFT")
     fs:SetWordWrap(false)
     return fs
 end
@@ -307,6 +307,21 @@ local function tableRows(V)
     return buy
 end
 
+local function padded(copper) return D.Money(copper, { pad = true }) end
+
+-- Room for the widest amounts of these rows, at any text size.
+local function setRows(V)
+    local rows, unit, cost = tableRows(V), 0, 0
+    for _, row in ipairs(rows) do
+        if row.item then unit, cost = math.max(unit, row.item.unit or 0), math.max(cost, row.item.cost or 0) end
+    end
+    for _, col in ipairs(COLS) do
+        if col.id == "unit" then col.min = D.MoneyWide(V.page, unit, padded) end
+        if col.id == "cost" then col.min = D.MoneyWide(V.page, cost, padded) end
+    end
+    V.table:SetRows(rows, true)
+end
+
 local function onRowClick(V, b, row, button)
     if not row.item then return end
     if button == "RightButton" then return Tab.ItemMenu(b, row.item, V.Say) end
@@ -455,7 +470,7 @@ local function paint(V)
     V.status:SetText(said and said.text or hint(V, count, unpriced))
     ink(V.status, said and said.role or "LABEL")
 
-    V.table:SetRows(tableRows(V), true)
+    setRows(V)
     V.empty:SetShown(count == 0)
     ink(V.empty, "LABEL")
     V.empty:SetText(#Shopping.Recipes() > 0 and "Nothing left to buy: you have it all, or it's in the mail."
@@ -505,7 +520,7 @@ local function build(V, page)
         fill = { line = fillLine, group = fillGroup },
         onSort = V.Guard(function(id, desc)
             V.sort, V.desc = id, desc
-            V.table:SetRows(tableRows(V), true)
+            setRows(V)
         end, "shopping sort"),
         onClick = V.Guard(function(b, row, _, button) onRowClick(V, b, row, button) end, "shopping row"),
         onEnter = function(b, row) if row.item then Tab.ItemTip(b, row.item) end end,

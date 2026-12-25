@@ -4,7 +4,8 @@
 -- defaults, knows which market (auction house) and character it is on, hands
 -- out the per-market and per-character tables, and prunes old price history a
 -- little each frame. Settings are not here (see ns.Opt in Core.lua), except how
--- long daily prices are kept: that history belongs to the whole account.
+-- long daily prices are kept and how much of the ledger: those belong to the whole
+-- account.
 --
 -- The market is known for each character on its own: chars[key].market, with
 -- marketChosen = true when the player picked it by hand.
@@ -19,6 +20,23 @@
 -- it; the days between, up to the day of t, have the earlier point's numbers.
 -- w has one entry for every week it covers.
 --
+-- A character's gold history (Ledger.lua fills and reads it) is
+--   ledger = {
+--     start = { t, money },
+--     days = { [day] = { [source] = { inn, out } } },             kept for good
+--     zones = { [day] = { [zone name] = { [way] = copper } } },   kept for good
+--     items = { [itemID] = { [day] = { [way] = { q, c } } } },    followed items, kept for good
+--     list = { entry, ... },                                      oldest first
+--     archive = { { from, to, n, s, miss }, ... } }               oldest first, see Archive.lua
+--       miss = { [itemID] = true } | nil: followed items whose totals are short of this
+--       part, which couldn't be read when they were counted
+-- way: the source for gold in, "-" and the source for gold out; copper is positive.
+-- entry = { t, s = source, c = copper with its sign, d = detail, i = itemID, q =
+--   quantity, z = zone, m = the player's note, o = the source before they moved it }
+-- Beside it, session = { t = start, inn, out, seen = last change or reload }.
+-- Account-wide: ledger = { keep, archiveDays }, followed = { [itemID] = time added },
+-- goal = nil | { name, copper, char, market, at }.
+--
 -- Signals: DataReady(db) when the table is loaded, PlayerReady(me) once per
 -- login when character and market are known, MarketChanged(new, old),
 -- DataReset(what) after a reset ("prices" | "gold" | "shopping").
@@ -26,14 +44,18 @@
 local ADDON, ns = ...
 local Data = ns.Data
 
-Data.SCHEMA = 1          -- bump when the saved shape changes, and add a migration
+Data.SCHEMA = 2          -- bump when the saved shape changes, and add a migration
 Data.ready = false       -- true once the saved table is loaded
 Data.readOnly = false    -- true when the saved table is newer than this code
 Data.db = nil
 
 Data.KEEP_WEEKS = 26     -- weekly points kept, before the daily ones
 Data.EXPIRE_DAYS = 180   -- items unseen this long are dropped (unless kept)
-Data.LEDGER_RING = 1000  -- newest gold entries kept for each character
+Data.KEEP_MIN, Data.KEEP_MAX = 1000, 50000   -- ledger entries kept for each character
+-- ... and for all of them together. The game loads the saved file as one piece of Lua, which
+-- can't have more than 262,143 different values, and every entry has a time of its own. An
+-- archived part is one text, however many entries it has.
+Data.KEEP_ALL = 60000
 
 local DAY = 86400
 local floor, max, min = math.floor, math.max, math.min
@@ -44,10 +66,13 @@ local charKey            -- this character's key, once found; fixed for the sess
 local told = false       -- PlayerReady was fired
 local marketKey          -- the market this character is on, once known
 local chosen = false     -- the player picked it by hand
+local loadedArchiveDays  -- Data.ArchiveDays() as it was when the saved table was loaded
 
 local DEFAULTS = {
     import = {},                 -- done, at, used (Import.lua)
     history = { days = 90 },     -- days of daily prices kept
+    ledger = { keep = 10000, archiveDays = 365 },   -- entries kept for each character, days the older ones stay archived (0: forever)
+    followed = {},               -- [itemID] = time added
     markets = {},
     chars = {},
     costBasis = {},              -- [itemID] = { qty, copper }
@@ -92,14 +117,89 @@ end
 -- Load
 ---------------------------------------------------------------------------
 
+-- Drops what an entry can't have: fields that aren't a text, a number or true/false.
+-- Without a time or an amount it can be read, those are 0.
+function Data.CleanEntry(e)
+    for k, v in pairs(e) do
+        local kind = type(v)
+        if type(k) ~= "string" or (kind ~= "string" and kind ~= "number" and kind ~= "boolean")
+                or v ~= v or v == math.huge or v == -math.huge then
+            e[k] = nil
+        end
+    end
+    e.t, e.c = tonumber(e.t) or 0, tonumber(e.c) or 0
+end
+
+local function byTime(list)
+    local place = {}
+    for i, e in ipairs(list) do place[e] = i end
+    table.sort(list, function(a, b)
+        if a.t ~= b.t then return a.t < b.t end
+        return place[a] < place[b]
+    end)
+end
+
+-- Brings a gold history from before version 2 up to date: `recent`, a list of 1,000
+-- places written round and round with `pos` as the newest, becomes the plain
+-- `list`. Every entry is kept. Nothing happens to one that is up to date.
+function Data.UpgradeLedger(l)
+    if type(l) ~= "table" or l.recent == nil then return end
+    local old = type(l.recent) == "table" and l.recent or {}
+    local from = type(old.list) == "table" and old.list or {}
+    local places = {}
+    for i, e in pairs(from) do
+        if type(i) == "number" and type(e) == "table" then places[#places + 1] = i end
+    end
+    table.sort(places)
+    local top = places[#places] or 0
+    local pos = tonumber(old.pos)
+    local known = pos ~= nil and pos >= 0 and pos <= top
+    local list = {}
+    local function take(e)
+        Data.CleanEntry(e)
+        list[#list + 1] = e
+    end
+    if known then
+        for _, i in ipairs(places) do
+            if i > pos then take(from[i]) end
+        end
+        for _, i in ipairs(places) do
+            if i <= pos then take(from[i]) end
+        end
+    else
+        for _, i in ipairs(places) do take(from[i]) end
+    end
+    local merged = false
+    if type(l.list) == "table" then
+        for _, e in ipairs(l.list) do
+            if type(e) == "table" then
+                take(e)
+                merged = true
+            end
+        end
+    end
+    if merged or not known then byTime(list) end
+    l.list = list
+    l.recent = nil
+end
+
 -- migrations[n] turns a version n-1 table into version n.
 local migrations = {}
+
+migrations[2] = function(t)
+    for _, c in pairs(type(t.chars) == "table" and t.chars or {}) do
+        if type(c) == "table" then Data.UpgradeLedger(c.ledger) end
+    end
+end
 
 local function migrate(t)
     local v = tonumber(t.version)
     if not v then
-        t.version = Data.SCHEMA   -- a fresh table
-        return
+        if next(t) == nil then
+            t.version = Data.SCHEMA   -- a fresh table
+            return
+        end
+        v = 0
     end
     for n = v + 1, Data.SCHEMA do
         if migrations[n] then migrations[n](t) end
@@ -124,6 +224,7 @@ local function init()
         migrate(db)
     end
     Data.Fill(db, DEFAULTS)
+    loadedArchiveDays = Data.ArchiveDays()
     Data.db = db
     Data.ready = true
     ns.Fire("DataReady", db)
@@ -329,12 +430,14 @@ local function touchChar()
 end
 
 -- Characters on the current market, me first, then by name. c is nil for me
--- until my table exists. Never creates a table.
+-- until my table exists. Never creates a table. With another market's key: those on that
+-- one. A character whose market isn't known yet counts on every one.
 -- -> { { charKey, name, class (classFile), isMe, c }, ... }
-function Data.CharsOnMarket()
+function Data.CharsOnMarket(other)
     local out = {}
     if not db then return out end
     local market, myKey = Data.MarketKey(), Data.CharKey()
+    if other == market then other = nil end
     local function entry(key, c)
         local mine = key == myKey
         local name = c and type(c.name) == "string" and c.name or mine and me.name
@@ -345,7 +448,7 @@ function Data.CharsOnMarket()
     local others = {}
     for key, c in pairs(db.chars) do
         if key ~= myKey and type(key) == "string" and type(c) == "table"
-                and (c.market == nil or c.market == market) then
+                and (c.market == nil or c.market == (other or market)) then
             others[#others + 1] = entry(key, c)
         end
     end
@@ -353,7 +456,7 @@ function Data.CharsOnMarket()
         if a.name ~= b.name then return a.name < b.name end
         return a.charKey < b.charKey
     end)
-    if myKey then
+    if myKey and not other then
         local mine = db.chars[myKey]
         out[1] = entry(myKey, type(mine) == "table" and mine or nil)
     end
@@ -506,6 +609,43 @@ function Data.SetHistoryDays(days)
     return true
 end
 
+-- How many ledger entries each character keeps before the oldest are archived.
+function Data.LedgerKeep()
+    local n = db and tonumber(db.ledger.keep) or DEFAULTS.ledger.keep
+    if n ~= n then n = DEFAULTS.ledger.keep end
+    return max(Data.KEEP_MIN, min(Data.KEEP_MAX, floor(n / 1000 + 0.5) * 1000))
+end
+
+-- False when nothing may be saved.
+function Data.SetLedgerKeep(n)
+    if not db or Data.readOnly or type(n) ~= "number" or n ~= n then return false end
+    db.ledger.keep = max(Data.KEEP_MIN, min(Data.KEEP_MAX, floor(n / 1000 + 0.5) * 1000))
+    if ns.Ledger.Tidy then ns.Ledger.Tidy("limit") end
+    return true
+end
+
+-- How many days archived entries are kept. 0: forever.
+function Data.ArchiveDays()
+    local n = db and tonumber(db.ledger.archiveDays)
+    if not n or n ~= n or n < 0 then n = DEFAULTS.ledger.archiveDays end
+    return floor(n)
+end
+
+-- The same for deleting them now: a shorter time waits for the next login, so the
+-- longer of the one set and the one this login began with.
+function Data.ArchiveDeleteDays()
+    local n = Data.ArchiveDays()
+    if n == 0 or loadedArchiveDays == 0 then return 0 end
+    return max(n, loadedArchiveDays or n)
+end
+
+-- A shorter time takes effect at the next login. False when nothing may be saved.
+function Data.SetArchiveDays(n)
+    if not db or Data.readOnly or type(n) ~= "number" or not (n >= 0 and n < math.huge) then return false end
+    db.ledger.archiveDays = floor(n)
+    return true
+end
+
 -- Prunes one market's history over many frames, then calls done().
 function Data.PruneMarket(marketKey, done)
     if not Data.CanWrite() then return end
@@ -542,35 +682,72 @@ local function pruneAll()
     nextMarket()
 end
 
--- Tidies this character's gold history: removes only parts the ledger can't
--- read (days or sources that aren't tables, entries outside the ring). Day
--- totals are kept for good.
+-- Removes what the ledger can't read from one of its tables: t[key] and t[key][key2]
+-- have to be tables (deep) or numbers, and nothing empty stays.
+local function pruneDays(t, deep)
+    for day, d in pairs(t) do
+        if type(d) ~= "table" or type(day) ~= "number" then
+            t[day] = nil
+        else
+            for key, v in pairs(d) do
+                if type(v) ~= (deep and "table" or "number") then d[key] = nil end
+            end
+            if next(d) == nil then t[day] = nil end
+        end
+    end
+end
+
+-- Tidies this character's gold history: removes only parts the ledger can't read
+-- (days, sources, zones or entries that aren't tables) and the totals of items
+-- nobody follows. Day totals are kept for good. An archived part is never touched
+-- here, whatever is in it.
 function Data.PruneLedger()
     if not Data.CanWrite() then return end
+    local followed = db.followed
+    for id, at in pairs(followed) do
+        if type(id) ~= "number" or type(at) ~= "number" then followed[id] = nil end
+    end
     local c = Data.Char(false)
     local l = c and c.ledger
     if type(l) ~= "table" then return end
-    if type(l.days) == "table" then
-        for day, d in pairs(l.days) do
-            if type(d) ~= "table" then
-                l.days[day] = nil
+    Data.UpgradeLedger(l)
+    if type(l.days) == "table" then pruneDays(l.days, true) end
+    if type(l.zones) == "table" then
+        for day, zones in pairs(l.zones) do
+            if type(day) ~= "number" or type(zones) ~= "table" then
+                l.zones[day] = nil
             else
-                for src, s in pairs(d) do
-                    if type(s) ~= "table" then d[src] = nil end
+                for name, ways in pairs(zones) do
+                    if type(name) ~= "string" or type(ways) ~= "table" then zones[name] = nil end
                 end
-                if next(d) == nil then l.days[day] = nil end
+                if next(zones) == nil then l.zones[day] = nil end
             end
         end
     end
-    local r = l.recent
-    if type(r) == "table" and type(r.list) == "table" then
-        local cap = Data.LEDGER_RING
-        for i in pairs(r.list) do
-            if type(i) ~= "number" or i < 1 or i > cap or i ~= floor(i) then r.list[i] = nil end
+    if type(l.items) == "table" then
+        for id, days in pairs(l.items) do
+            if type(days) ~= "table" or not followed[id] then l.items[id] = nil else pruneDays(days, true) end
         end
-        local pos = floor(tonumber(r.pos) or 0)
-        if pos < 0 or pos > cap then pos = 0 end
-        r.pos = pos
+    end
+    if type(l.list) == "table" then
+        local n, good = 0, 0
+        for i, e in pairs(l.list) do
+            n = n + 1
+            if type(i) == "number" and type(e) == "table" and type(e.t) == "number" then good = good + 1 end
+        end
+        if n ~= #l.list or good ~= n then
+            -- Holes or junk in it: what can be read, in its old order.
+            local places, list = {}, {}
+            for i, e in pairs(l.list) do
+                if type(i) == "number" and type(e) == "table" then places[#places + 1] = i end
+            end
+            table.sort(places)
+            for _, i in ipairs(places) do
+                Data.CleanEntry(l.list[i])
+                list[#list + 1] = l.list[i]
+            end
+            l.list = list
+        end
     end
 end
 
@@ -593,11 +770,12 @@ function Data.ResetPrices()
     return true
 end
 
--- Every character's gold history. Gold on hand and waiting mail stay.
+-- Every character's gold history: totals, entries, the archive, items' totals and
+-- the session. Gold on hand, waiting mail, followed items and the goal stay.
 function Data.ResetGold()
     if not Data.CanWrite() then return false end
     for _, c in pairs(db.chars) do
-        if type(c) == "table" then c.ledger = nil end
+        if type(c) == "table" then c.ledger, c.session = nil, nil end
     end
     ns.Fire("DataReset", "gold")
     return true
@@ -650,6 +828,7 @@ local function announce()
         if not Data.CanWrite() then return end
         Data.PruneLedger()
         pruneAll()
+        if ns.Ledger.Tidy then ns.Ledger.Tidy("login") end
     end, "clean-up")
 end
 

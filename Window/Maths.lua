@@ -18,8 +18,8 @@
 --   Maths.Sales(days, limit) -> { { itemID, name, qty, copper }, ... }   best first
 --   Maths.SalesOf(itemID, days) -> qty, copper
 --       What auction sales paid: the gold in the letters, so after the cut, with the
---       deposit back, on the day it was collected. Each character's newest
---       Data.LEDGER_RING ledger entries are all there is to count.
+--       deposit back, on the day it was collected. Counted from
+--       the entries that are kept (Data.LedgerKeep), not from the archive.
 -- ONE ITEM
 --   Maths.Glance(itemID) -> { usual, lowest, seenAt, listed, perDay, trend, lo, hi, daysSeen,
 --       swing, swingPct }    trend: percent the usual price moved in a week. lo, hi:
@@ -84,7 +84,7 @@ local SWING_MIN_DAYS = 5
 local PATTERN_DAYS = 84         -- twelve weeks
 local PATTERN_MIN_DAYS = 14
 local LOOKED_MAX = 40
-local RECENT_ENTRIES = 1000     -- ledger entries looked through for items
+local RECENT_ENTRIES = 1000     -- newest ledger entries looked through for items
 local FIND_PER_FRAME = 400
 local DEAL_PER_FRAME = 200
 local DEAL_FRESH = DAY          -- a deal's price is at most this old

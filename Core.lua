@@ -45,7 +45,8 @@ ns.idleWhy = nil       -- the same as a sentence for the player
 -- time. Files add fields to these tables and never replace them.
 for _, name in ipairs({ "Data", "Import", "Inv", "Prices", "Disenchant", "Recipes", "Cost", "Rules",
                         "Ledger", "Mail", "Shopping", "Charts", "Tooltip", "Sell", "Auctions", "Buy",
-                        "RulesTab", "ShopTab", "Pane", "D", "Probe", "Window", "Maths" }) do
+                        "RulesTab", "ShopTab", "Pane", "D", "Probe", "Window", "Maths", "Archive", "LedgerPage",
+                        "Goal" }) do
     ns[name] = ns[name] or {}
 end
 
@@ -57,7 +58,7 @@ ns.DEFAULTS = {
     alerts = { undercut = true },
     ah = { rules = true, shopping = true, buyInfo = true, chart = true, deals = 70 },   -- deals: % of the usual price
     pane = { on = true, folded = false },
-    ledger = { on = true },
+    ledger = { on = true, group = true, least = 0 },   -- group: loot of one hour and zone on one line; least: hide smaller amounts, in copper
     open = { minimap = true, auction = true, bags = true, angle = 215 },   -- ways to open the window; angle: the minimap button's place
     make = { profit = false, now = false, busy = false },   -- the chips on the What to make page
 }

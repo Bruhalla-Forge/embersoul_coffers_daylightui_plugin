@@ -210,8 +210,8 @@ local window = {
         { label = "Buttons that open Coffers", items = {
             { type = "toggle", key = "open.minimap", label = "Minimap button",
               desc = "Drag it to move it around the minimap. When DaylightUI collects the minimap buttons, it sits with the others." },
-            { type = "toggle", key = "open.auction", label = "Coin icon in the auction window",
-              desc = "A coin beside the X of DaylightUI's auction window." },
+            { type = "toggle", key = "open.auction", label = "Coffers button in the auction window",
+              desc = "At the top of DaylightUI's auction window, beside its icons." },
             { type = "toggle", key = "open.bags", label = "Coin icon in the bag window",
               desc = "A coin beside the search box of DaylightUI's bags." },
         } },

@@ -8,7 +8,7 @@ A World of Warcraft addon for **WoW: Forever** (client 1.60.1, Interface 16001).
 
 It needs **DaylightUI 3.0.5 or newer** and does nothing without it. DaylightUI is made by a different author. This plugin is by **ExGadris**.
 
-This page describes version 0.2.1.
+This page describes version 0.2.2.
 
 ## What it does
 
@@ -48,12 +48,12 @@ The ledger counts loot, vendors, repairs, quests, trades, travel, training, mail
 ## Opening the Coffers window
 
 - The minimap button. Right-click it for the options.
-- The coin icon in the header of DaylightUI's auction window.
+- The Coffers button in the header of DaylightUI's auction window.
 - The coin icon in DaylightUI's bag window.
 - The "Coffers: gold today" data text, in the strip under DaylightUI's minimap. Pick it for a slot in DaylightUI's options, under Minimap and info > Data texts.
 - `/coffers`, or a key of your choice.
 
-The minimap button and the two coin icons each have a switch in the options.
+The minimap button, the auction window button and the coin icon each have a switch in the options.
 
 ## Commands
 
@@ -135,7 +135,7 @@ Gold tracking, tooltips and the Coffers window work without those two parts.
 | `Window/PricesPage.lua` | The Prices page |
 | `Window/MakePage.lua` | The What to make page |
 | `Window/ShoppingPage.lua` | The Shopping page |
-| `Openers.lua` | The minimap button, the coin icons, the data text and the key |
+| `Openers.lua` | The minimap button, the auction window button, the bag icon, the data text and the key |
 | `Bindings.xml` | The key bindings |
 | `Media/` | The logo and the coin icon |
 

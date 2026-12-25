@@ -93,12 +93,14 @@
 --       to open, move and close in a fight.
 --   D.Settings() -> our module's live saved table in the player's profile | nil before login
 --
--- ICONS IN DAYLIGHTUI'S WINDOWS. icon is a white picture on a clear ground, a full
---   path; DaylightUI draws it small and tints it. line: a second line in the tooltip.
---   wanted() is asked at each Layout(): false takes the icon out and closes the gap.
---   D.HeaderIcon{ key, icon, tip, line, onClick, wanted } -> { Layout(), Shown() } | nil
---       In the auction window's header, beside the X. At file load.
---   D.BagIcon{ the same } -> { Layout(), Shown() } | nil
+-- BUTTONS IN DAYLIGHTUI'S WINDOWS. icon is the full path of a picture. line: a second
+--   line in the tooltip. wanted() is asked at each Layout(): false takes the button out
+--   and closes the gap.
+--   D.HeaderButton{ key, icon, text, tip, line, onClick, wanted } -> { Layout(), Shown() } | nil
+--       In the auction window's header, left of its other icons: the picture in its own
+--       colors with the text beside it. At file load.
+--   D.BagIcon{ key, icon, tip, line, onClick, wanted } -> { Layout(), Shown() } | nil
+--       icon: white on a clear ground, since DaylightUI draws it small and tints it.
 --       In the bag window's icon row, beside the search box. At file load. During a fight
 --       Layout waits for its end. Shown() -> bool | nil while that window isn't made.
 --
@@ -863,11 +865,11 @@ if works(windowPart) then
 end
 
 ---------------------------------------------------------------------------
--- Our icon in the auction window's header and in the bag window's icon row
+-- Our button in the auction window's header and our icon in the bag window's icon row
 ---------------------------------------------------------------------------
 
--- Their icons are files of their own Media folder. A promised hold puts our picture
--- in its place; this file only has to be there.
+-- Their icons are files of their own Media folder. In the bags a promised hold puts our
+-- picture in its place, in the header our own drawing does; this file only has to be there.
 local STAND_IN = "ui-chevron.png"
 
 local function iconParts(spec)
@@ -883,23 +885,72 @@ local function iconShown(row, key)
 end
 
 local headerPart = auctionPart("daylight.headericon", "The Coffers button in the auction window")
-function D.HeaderIcon(spec)
+
+-- One of their chips drawn over the icon button, which keeps the click and the tooltip:
+-- their icons are small and all one color, so a plain one is overlooked. -> fit()
+local WHERE = "auction window button"
+local PICTURE, PAD, REST = 20, 7, 0.55     -- REST: how far its outline is lit without the mouse
+local function dressButton(b, spec)
+    b.icon:Hide()
+    local chip = API.Chip(b, "")
+    chip:EnableMouse(false)
+    chip:SetPoint("CENTER", b, "CENTER", 0, 0)
+    local art = chip:CreateTexture(nil, "ARTWORK")
+    art:SetTexture(spec.icon)
+    art:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    art:SetSize(PICTURE, PICTURE)
+    art:SetPoint("LEFT", chip, "LEFT", PAD - 1, 0)
+    -- In the tabs' kind of text: a chip's own stays small when the player's text grows.
+    chip.text:Hide()
+    chip.text = API.Text(chip, "body")
+    chip.text:SetWordWrap(false)
+    chip.text:SetPoint("LEFT", art, "RIGHT", 5, 0)
+    chip.text:SetText(spec.text)
+    b.chip, chip.art = chip, art
+    local function lit(v)
+        chip.glow = v
+        chip.Paint()
+    end
+    local function ease(to)
+        local M = DUI.Motion
+        if type(M) == "table" and isFn(M.Tween) then M.Tween(chip.lit, chip.glow, to, M.FAST, lit) else lit(to) end
+    end
+    local function on(frame, script, fn) ns.HookScript(frame, script, headerPart.Guard(fn, WHERE), WHERE) end
+    on(b, "OnEnter", function() ease(1) end)
+    on(b, "OnLeave", function() ease(REST) end)
+    on(chip, "OnShow", function() lit(REST) end)     -- hiding puts it out
+    lit(REST)
+    return function()
+        local w = PAD - 1 + PICTURE + 5 + math.ceil(chip.text:GetUnboundedStringWidth()) + PAD + 3
+        chip:SetWidth(w)
+        b:SetSize(w, chip:GetHeight())
+    end
+end
+
+function D.HeaderButton(spec)
     if not works(headerPart) or not works(windowPart) or type(spec) ~= "table" or not isFn(spec.onClick) then return nil end
-    if not headerPart.Need(Win, { "HeaderIcon" }, "Win") or not headerPart.Need(me, { "SetIcon", "MoveIcon" }, "API") then
+    if not headerPart.Need(Win, { "HeaderIcon" }, "Win") or not headerPart.Need(me, { "HideIcon" }, "API") then
         return nil
     end
     local wanted, click = iconParts(spec)
-    local icon, row = {}, nil
-    icon.Layout = headerPart.Guard(function() if row then row.Layout() end end, "auction window icon")
+    local icon, row, fit = {}, nil, nil
+    -- The text's width follows the player's font and text size.
+    icon.Layout = headerPart.Guard(function()
+        if not row then return end
+        fit()
+        row.Layout()
+    end, WHERE)
     function icon.Shown() return row and iconShown(row, spec.key) end
     whenBuilt(headerPart.Guard(function()
         local f = AH.Window.frame
-        me.SetIcon(f:GetName(), spec.key, { icon = spec.icon })
-        me.MoveIcon(f:GetName(), spec.key, 99)     -- the last place, beside the X
-        Win.HeaderIcon(f, STAND_IN, function() return spec.tip, spec.line end, click, spec.key, { wanted = wanted })
-        row = f.headerIcons
+        -- A new one goes leftmost: left of the icon that swaps to the game's own window.
+        local b = Win.HeaderIcon(f, STAND_IN, function() return spec.tip, spec.line end, click, spec.key, { wanted = wanted })
         headerPart:OnOff(function() try(me.HideIcon, f:GetName(), spec.key) end)
-    end, "auction window icon"), "auction window icon")
+        fit = dressButton(b, spec)
+        row = f.headerIcons
+        icon.Layout()
+        ns.HookScript(f, "OnShow", icon.Layout, WHERE)   -- a font can load late
+    end, WHERE), WHERE)
     return icon
 end
 

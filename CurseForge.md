@@ -57,11 +57,11 @@ Made for **WoW: Forever**.
 ## Opening the Coffers window
 
 - Click the **minimap button**. Right-click it for the options.
-- Click the **coin icon** in DaylightUI's auction window or bag window.
+- Click the **Coffers button** in DaylightUI's auction window, or the **coin icon** in its bag window.
 - Click the **Coffers: gold today** data text in the strip under DaylightUI's minimap. First pick it for a slot in DaylightUI's options, under Minimap and info > Data texts.
 - Type `/coffers`, or set a key.
 
-The minimap button and the coin icons can be switched off in the options.
+The minimap button, the auction window button and the coin icon can each be switched off in the options.
 
 ## Commands
 

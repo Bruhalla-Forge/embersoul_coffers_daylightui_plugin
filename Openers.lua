@@ -1,7 +1,7 @@
 -- EmberSoul Coffers: the ways to open the window (GPL-3.0, see Core.lua).
 --
 --   * a button on the minimap, dragged round its edge (saved: open.angle, degrees)
---   * an icon in the auction window's header and one in the bag window's icon row
+--   * a button in the auction window's header and an icon in the bag window's icon row
 --   * a text for DaylightUI's info bar with today's gold; the player picks its slot
 --   * the "Open or close Coffers" key
 -- The first three have a switch each (open.minimap, open.auction, open.bags) that
@@ -194,16 +194,16 @@ ns.On("CVAR_UPDATE", function(_, name)
 end, "minimap button place")
 
 ---------------------------------------------------------------------------
--- The icons in DaylightUI's windows
+-- The button and the icon in DaylightUI's windows
 ---------------------------------------------------------------------------
 
-local function icon(make, path)
+local function icon(make, path, picture)
     if type(make) ~= "function" then return nil end
-    return make({ key = KEY, icon = COIN, tip = "Coffers", line = LINE, onClick = clicked,
+    return make({ key = KEY, icon = picture, text = "Coffers", tip = "Coffers", line = LINE, onClick = clicked,
         wanted = function() return ns.Opt(path) end })
 end
-local auctionIcon = icon(D.HeaderIcon, "open.auction")
-local bagIcon = icon(D.BagIcon, "open.bags")
+local auctionIcon = icon(D.HeaderButton, "open.auction", LOGO)
+local bagIcon = icon(D.BagIcon, "open.bags", COIN)
 
 local function paintAll()
     paintButton()
@@ -306,7 +306,7 @@ ns.Probe.Register("window", function(add)
             or shown == nil and "its window isn't made" or shown and "shown"
             or ns.Opt(path) and "missing" or "switched off")
     end
-    say("auction window icon", auctionIcon, "open.auction", "daylight.headericon")
+    say("auction window button", auctionIcon, "open.auction", "daylight.headericon")
     say("bag window icon", bagIcon, "open.bags", "daylight.bags")
     local slots = {}
     local full = ADDON .. ":" .. TEXT

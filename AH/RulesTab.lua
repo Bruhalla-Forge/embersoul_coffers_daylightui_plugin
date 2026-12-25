@@ -541,7 +541,7 @@ end
 local FLOORS = { "none", "usual", "fixed", "cost", "vendor" }
 local FLOOR_WORDS = {
     none = "No floor", usual = "Part of the usual price", fixed = "A price you set",
-    cost = "What it cost to make", vendor = "What a vendor pays",
+    cost = "What it cost you", vendor = "What a vendor pays",
 }
 
 local function buildEditor(panel)

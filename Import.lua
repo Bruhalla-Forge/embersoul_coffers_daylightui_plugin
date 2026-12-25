@@ -156,13 +156,14 @@ local function mergeRows(a, b)
     }
 end
 
--- A compact item as an old row, with every day it covers written out.
+-- A compact item as an old row, with every day it covers written out. The old
+-- addon's days are UTC days; they are kept as they are (see Data.lua).
 local function asRow(item)
     local h, w = tbl(item.h), tbl(item.w)
     local at = num(item.t) or 0
     local row = { cur = { item.m, item.q, at }, d = {}, w = {}, n = item.n }
     for i = 1, #h, 3 do
-        local last = h[i + 3] and h[i + 3] - 1 or math.max(h[i], floor(at / 86400))
+        local last = h[i + 3] and h[i + 3] - 1 or math.max(h[i], Data.Day(at))
         for day = h[i], last do row.d[day] = { h[i + 1], h[i + 2] } end
     end
     for i = 1, #w, 3 do row.w[w[i]] = { w[i + 1], w[i + 2] } end

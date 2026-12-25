@@ -45,7 +45,7 @@ ns.idleWhy = nil       -- the same as a sentence for the player
 -- time. Files add fields to these tables and never replace them.
 for _, name in ipairs({ "Data", "Import", "Inv", "Prices", "Disenchant", "Recipes", "Cost", "Rules",
                         "Ledger", "Mail", "Shopping", "Charts", "Tooltip", "Sell", "Auctions", "Buy",
-                        "RulesTab", "ShopTab", "Pane", "D", "Probe" }) do
+                        "RulesTab", "ShopTab", "Pane", "D", "Probe", "Window", "Maths" }) do
     ns[name] = ns[name] or {}
 end
 
@@ -58,6 +58,8 @@ ns.DEFAULTS = {
     ah = { rules = true, shopping = true, buyInfo = true, chart = true, deals = 70 },   -- deals: % of the usual price
     pane = { on = true, folded = false },
     ledger = { on = true },
+    open = { minimap = true, auction = true, bags = true, angle = 215 },   -- ways to open the window; angle: the minimap button's place
+    make = { profit = false, now = false, busy = false },   -- the chips on the What to make page
 }
 
 ---------------------------------------------------------------------------
@@ -583,7 +585,7 @@ function ns.SetOpt(path, value)
 end
 
 -- Opens our section of DaylightUI's options. page: "tooltips" | "auctions" |
--- "professions" | "data", or nil for the first one.
+-- "professions" | "window" | "data", or nil for the first one.
 function ns.OpenOptions(page)
     local open = ns.API and ns.API.OpenOptions
     local where = page and (ns.MODULE .. "." .. page) or ("plugin:" .. ADDON)
@@ -749,15 +751,17 @@ ns.RegisterSlash("probe", function(rest) Probe.Run(rest) end, "print facts to pa
 local KEY_BUTTONS = {
     buyNext = "EmberSoulCoffersDaylightBuyNextButton",
     repostNext = "EmberSoulCoffersDaylightRepostNextButton",
+    toggle = "EmberSoulCoffersDaylightToggleButton",
 }
 ns.KEY_BUTTONS = KEY_BUTTONS
 
 BINDING_HEADER_EMBERSOULCOFFERSDAYLIGHT = ns.TITLE
 _G["BINDING_NAME_CLICK " .. KEY_BUTTONS.buyNext .. ":LeftButton"] = "Buy next on the shopping list"
 _G["BINDING_NAME_CLICK " .. KEY_BUTTONS.repostNext .. ":LeftButton"] = "Repost next expired auction"
+_G["BINDING_NAME_CLICK " .. KEY_BUTTONS.toggle .. ":LeftButton"] = "Open or close Coffers"
 
--- ns.KeyButton("buyNext" | "repostNext", onClick, part) makes the hidden button
--- a binding clicks. onClick(button, mouseButton) runs inside the key press.
+-- ns.KeyButton("buyNext" | "repostNext" | "toggle", onClick, part) makes the hidden
+-- button a binding clicks. onClick(button, mouseButton) runs inside the key press.
 -- part (optional): the part whose Guard runs it. Registered for the release
 -- only, so one press is one click. UNVERIFIED (T10): that the game counts a
 -- bound key's click as the click its auction calls ask for.

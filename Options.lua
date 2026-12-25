@@ -2,7 +2,7 @@
 --
 -- Registers our module with DaylightUI, so the settings (ns.DEFAULTS) live in the
 -- player's DaylightUI profile, and draws the pages of our section in its options:
--- Tooltips, Auction house, Professions and Data. The rows and pages follow
+-- Tooltips, Auction house, Professions, Window and buttons, and Data. The rows and pages follow
 -- DaylightUI's API.md. Fires SettingsChanged(path, value) when one changes.
 
 local ADDON, ns = ...
@@ -145,7 +145,7 @@ local tooltips = {
             { type = "toggle", key = "tooltip.perDay", label = "Sales per day", disabled = off("tooltip.on"),
               desc = "About how many sell each day, from the prices seen so far." },
             { type = "toggle", key = "tooltip.disenchant", label = "Disenchanting", disabled = off("tooltip.on"),
-              desc = "What it breaks down into, with chances and values, and who can do it." },
+              desc = "What it disenchants into, with chances and values, and who can do it." },
             { type = "toggle", key = "tooltip.deposit", label = "Deposit", disabled = off("tooltip.on"),
               desc = "What listing it at the auction house costs up front." },
             { type = "toggle", key = "tooltip.usedIn", label = "Used in your recipes", disabled = off("tooltip.on"),
@@ -175,9 +175,9 @@ local auctions = {
     groups = {
         { label = "Selling", items = {
             { type = "toggle", key = "ah.rules", label = "Selling rules",
-              desc = "Your rules set the prices on the Sell tab. An item without a rule keeps DaylightUI's price. While this is off no rule sets a price; the Rules tab and its list of expired auctions stay." },
+              desc = "Your rules set the prices on the Sell tab. An item without a rule keeps DaylightUI's price. While this is off, no rule sets a price. The Rules tab and its Expired list still work." },
             { type = "toggle", key = "alerts.undercut", label = "Undercut alerts",
-              desc = "A chat line when someone undercuts one of your auctions." },
+              desc = "A chat line when someone undercuts one of your auctions, while the auction window is open." },
         } },
         { label = "Buying", items = {
             { type = "toggle", key = "ah.shopping", label = "Shopping tab", reload = true,
@@ -200,6 +200,25 @@ local professions = {
               desc = "A panel on the profession window's right edge: materials, prices and your shopping list." },
             { type = "toggle", key = "pane.folded", label = "Fold the panel", disabled = off("pane.on"),
               desc = "Shows the panel as a thin strip. The fold button on the panel changes this too." },
+        } },
+    },
+}
+
+local window = {
+    id = "window", label = "Window and buttons", desc = "The Coffers window and the ways to open it.",
+    groups = {
+        { label = "Buttons that open Coffers", items = {
+            { type = "toggle", key = "open.minimap", label = "Minimap button",
+              desc = "Drag it to move it around the minimap. When DaylightUI collects the minimap buttons, it sits with the others." },
+            { type = "toggle", key = "open.auction", label = "Coin icon in the auction window",
+              desc = "A coin beside the X of DaylightUI's auction window." },
+            { type = "toggle", key = "open.bags", label = "Coin icon in the bag window",
+              desc = "A coin beside the search box of DaylightUI's bags." },
+        } },
+        { label = "More ways", items = {
+            { type = "text", label = "Data text: today's gold can show in the strip under DaylightUI's minimap. In DaylightUI's options, go to Minimap and info, then Data texts, and pick \"Coffers: gold today\" for a slot." },
+            { type = "text", label = "Key: set \"Open or close Coffers\" in the game's key bindings." },
+            { type = "text", label = "Chat: type /coffers." },
         } },
     },
 }
@@ -239,7 +258,7 @@ ns.DUI:RegisterModule(ns.MODULE, {
     plugin = ADDON,
     label = ns.TITLE,
     defaults = Data.CopyTable(ns.DEFAULTS),
-    options = { pages = { tooltips, auctions, professions, data } },
+    options = { pages = { tooltips, auctions, professions, window, data } },
 })
 
 ns.me.On("SettingChanged", function(scope, path, value)

@@ -24,6 +24,8 @@
 --   Prices.GetPerDay(id) -> n | nil         an estimate: show it with a "~"
 --   Prices.GetHistory(id, days) -> { { day, min, qty | nil }, ... }   one entry a day,
 --       older weeks one entry each (mid-week)
+--   Prices.SeenDays(id) -> { [day] = true }   the daily points' days on which the price was
+--       seen for certain. A day that only repeats the one before isn't among them.
 --   Prices.PricePoints(id, days) -> points, usual   points as GetHistory; usual[i] =
 --       { day, copper }: the middle price of the 14 days up to points[i]
 --   Prices.AddCost(id, qty, copper), Prices.AddCraftedCost(id, qty, copper),
@@ -127,6 +129,19 @@ end
 -- Recording
 ---------------------------------------------------------------------------
 
+-- The newest point is a day ahead (see Data.lua), so it is one of today's: it moves
+-- to `day`, together with a point that is there. -> the length of h
+local function pullBack(h, n, day)
+    if h[n - 5] ~= day then
+        h[n - 2] = day
+        return n
+    end
+    h[n - 4] = min(h[n - 4], h[n - 1])
+    if h[n] ~= UNKNOWN then h[n - 3] = h[n] end
+    h[n], h[n - 1], h[n - 2] = nil, nil, nil
+    return n - 3
+end
+
 -- Puts one sighting into the daily points: the day's lowest price and its
 -- latest amount (qty nil: the one known from earlier that day, else unknown).
 -- seenToday: the item was already seen that day, even if that needed no point of
@@ -142,6 +157,7 @@ local function addPoint(r, day, minc, qty, seenToday)
         r.h = { day, minc, qty or UNKNOWN }
         return
     end
+    if h[n - 2] == day + 1 then n = pullBack(h, n, day) end
     if day < h[n - 2] then return end
     local last = lastDay(r)
     local newMin = seenToday and min(h[n - 1], minc) or minc
@@ -240,16 +256,26 @@ local function median(list)
     return floor((list[n / 2] + list[n / 2 + 1]) / 2 + 0.5)
 end
 
--- The daily points from day `first` on, with the days between filled in.
+-- The daily points from day `first` on, with the days between filled in. A newest
+-- point one day ahead counts as today's.
 local function daily(r, first)
     local out, h = {}, r.h
     if type(h) ~= "table" then return out end
-    local last = min(lastDay(r), Data.Day())
+    local today = Data.Day()
+    local last = min(lastDay(r), today)
     for i = 1, #h - 2, 3 do
         local qty = h[i + 2] >= 0 and h[i + 2] or nil
         for day = max(h[i], first), min((h[i + 3] or last + 1) - 1, last) do
             out[#out + 1] = { day, h[i + 1], qty }
         end
+    end
+    local n = #h
+    if h[n - 2] == today + 1 and today >= first then
+        local low, qty = h[n - 1], h[n] >= 0 and h[n] or nil
+        local had = out[#out]
+        if had and had[1] == today then out[#out] = nil else had = nil end
+        if had and h[n - 5] == today then low, qty = min(low, had[2]), qty or had[3] end
+        out[#out + 1] = { today, low, qty }
     end
     return out
 end
@@ -321,6 +347,20 @@ function Prices.GetHistory(itemID, days)
         end
     end
     for i = 1, #points do out[#out + 1] = points[i] end
+    return out
+end
+
+-- A point with the price of the one before and no amount only marks where the days
+-- nobody looked begin (addPoint), or that the item was gone (MarkGone).
+function Prices.SeenDays(itemID)
+    local out, r = {}, row(itemID)
+    local h = r and r.h
+    if type(h) ~= "table" then return out end
+    local today = Data.Day()
+    for i = 1, #h - 2, 3 do
+        if i == 1 or h[i + 1] ~= h[i - 2] or h[i + 2] > 0 then out[min(h[i], today)] = true end
+    end
+    if num(r.t) then out[min(Data.Day(r.t), today)] = true end
     return out
 end
 

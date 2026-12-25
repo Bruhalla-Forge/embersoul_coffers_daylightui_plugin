@@ -10,7 +10,7 @@
 --
 -- GENERAL
 --   D.Has(what) -> bool, live. "ask", "table", "stack", "itemicon", "columnhead",
---       "footer", "why", "craft"; "auction" (their auction module is on and in
+--       "footer", "why", "tile", "craft"; "auction" (their auction module is on and in
 --       charge); "tabs", "buy", "sell", "post", "seen", "requests" (that piece works).
 --   D.Money(copper, { sign, pad, color }) -> text. nil or secret: "-". Negative:
 --       a minus in front. sign: a plus in front of a gain. pad: always two digits
@@ -66,6 +66,41 @@
 --   D.SetItemIcon(b, texture, quality), D.QualityColor(quality) -> r, g, b
 --   D.Footer(page, opts) -> f. f:Set{ { text, primary, off, onClick, tip, key }, ... }
 --   D.Why(parent) -> w. w:Set(text): the soft text card under a list.
+--   D.Tile(parent) -> t. t.Set(value, caption, color): a value over a caption, 40 px
+--       tall. You set its width and anchors; both texts are cut to it.
+--   D.CloseMenu()   shuts an open menu of API.Menu.
+--
+-- OUR OWN WINDOW
+--   D.Window(spec) -> win | nil (this DaylightUI lacks a piece of it; chat says so).
+--       spec: name (the frame's global name), w, h, title, icon (texture path),
+--         sub = fn() -> the line under the title,
+--         spot = fn() -> the saved table its place is kept in, as .spot (nil: not kept),
+--         wait = fn() -> text | nil. While there is text it stands in for every page,
+--         tabs = { { id, text, build = fn(page), fill = fn(page, arg) }, ... },
+--         onOpen, onClose.
+--       The frame is made at the first Open, a page the first time it shows. page fills
+--       the window under its header. An error in build or fill turns that page off, with
+--       a short text on it, and nothing else.
+--       win.Open(id | nil, arg) -> bool   nil: the tab it had last, first the leftmost.
+--         An open window goes to the tab. arg is handed to that page's fill once; while
+--         spec.wait holds the page back it is kept.
+--       win.Close(), win.IsOpen(), win.Tab() -> id | nil while closed, win.Sub() writes the
+--         line under the title again, win.frame (nil until the first Open).
+--       win.Refill()   fills the shown page again with arg nil. The D.Stack and D.Table
+--         lists on it stay at their scroll spot.
+--       The page is also filled again on every style change.
+--       Escape closes an open menu first, then the window. No secure frames in it: it has
+--       to open, move and close in a fight.
+--   D.Settings() -> our module's live saved table in the player's profile | nil before login
+--
+-- ICONS IN DAYLIGHTUI'S WINDOWS. icon is a white picture on a clear ground, a full
+--   path; DaylightUI draws it small and tints it. line: a second line in the tooltip.
+--   wanted() is asked at each Layout(): false takes the icon out and closes the gap.
+--   D.HeaderIcon{ key, icon, tip, line, onClick, wanted } -> { Layout(), Shown() } | nil
+--       In the auction window's header, beside the X. At file load.
+--   D.BagIcon{ the same } -> { Layout(), Shown() } | nil
+--       In the bag window's icon row, beside the search box. At file load. During a fight
+--       Layout waits for its end. Shown() -> bool | nil while that window isn't made.
 --
 -- AUCTION HOUSE
 --   D.AuctionOpen() -> bool, their window is showing. D.Tab() -> the tab's id | nil.
@@ -368,8 +403,18 @@ function D.Style(fn, where)
     return styleOn
 end
 
-function D.Table(parent, opts) if isFn(Parts.Table) then return Parts.Table(parent, opts or {}) end end
-function D.Stack(parent, opts) if isFn(Parts.Stack) then return Parts.Stack(parent, opts) end end
+local lists = {}         -- { parent, stack | table }: what scrolls, for win.Refill
+local function scrolls(parent, kind, list)
+    if type(list) == "table" then lists[#lists + 1] = { parent = parent, [kind] = list } end
+    return list
+end
+
+function D.Table(parent, opts)
+    if isFn(Parts.Table) then return scrolls(parent, "table", Parts.Table(parent, opts or {})) end
+end
+function D.Stack(parent, opts)
+    if isFn(Parts.Stack) then return scrolls(parent, "stack", Parts.Stack(parent, opts)) end
+end
 function D.ColumnHead(parent, cols, onSort)
     if isFn(Widgets.ColumnHead) then return Widgets.ColumnHead(parent, cols, onSort) end
 end
@@ -383,6 +428,239 @@ function D.QualityColor(quality)
 end
 function D.Footer(page, opts) if isFn(Parts.Footer) then return Parts.Footer(page, opts) end end
 function D.Why(parent) if isFn(Parts.Why) then return Parts.Why(parent) end end
+function D.Tile(parent) if isFn(Widgets.Tile) then return Widgets.Tile(parent) end end
+function D.CloseMenu() try(Widgets.CloseMenu) end
+
+---------------------------------------------------------------------------
+-- Our own window
+---------------------------------------------------------------------------
+
+function D.Settings()
+    local mod = live and isFn(DUI.GetModule) and try(DUI.GetModule, DUI, ns.MODULE)
+    return type(mod) == "table" and type(mod.db) == "table" and mod.db or nil
+end
+
+local function inside(frame, page)
+    while frame do
+        if frame == page then return true end
+        frame = frame:GetParent()
+    end
+    return false
+end
+
+-- Runs fn and puts every list on the page back to where it was scrolled.
+local function keepScroll(page, fn)
+    local was = {}
+    for _, l in ipairs(lists) do
+        if inside(l.parent, page) then
+            local at = l.stack and try(l.stack.Scrolled, l.stack) or l.table and l.table.at
+            if type(at) == "number" and at > 0 then was[#was + 1] = { l = l, at = at } end
+        end
+    end
+    fn()
+    for _, w in ipairs(was) do
+        if w.l.stack then
+            try(w.l.stack.ScrollTo, w.l.stack, w.at)
+        elseif w.l.table.at ~= w.at then
+            try(w.l.table.Scroll, w.l.table, w.at)
+        end
+    end
+end
+
+local KIT = { "New", "SetTitle", "SetIcon", "AddPage", "ShowPage", "Tabs", "PickTab", "Open", "Shut", "IsOpen",
+    "Drag", "Spot", "PlaceTop", "Scale", "Keys", "KeysOn" }
+
+function D.Window(spec)
+    if not live or type(spec) ~= "table" or type(spec.tabs) ~= "table" or not spec.tabs[1] then return nil end
+    local part = D.Feature("window", "The " .. tostring(spec.title) .. " window")
+    if not works(part) or not part.Need(DUI.Win, KIT, "window kit") then return nil end
+
+    local win, f = {}, nil
+    local spot, home                 -- where it stands: saved, and by default
+    local shown, opening = nil, false
+    local menuShutAt                 -- GetTime() when a menu last closed
+    local tabOf = {}
+    for _, t in ipairs(spec.tabs) do
+        tabOf[t.id] = { id = t.id, text = t.text, build = t.build, fill = t.fill }
+    end
+
+    -- A text in the middle of a page, in place of what is on it.
+    local function say(t, text)
+        t.body:Hide()
+        if not t.note then
+            t.note = API.Text(t.page, "body", "CENTER")
+            t.note:SetPoint("LEFT", t.page, "LEFT", 60, 0)
+            t.note:SetPoint("RIGHT", t.page, "RIGHT", -60, 0)
+            t.note:SetWordWrap(true)
+        end
+        t.note:SetText(text)
+        t.note:Show()
+    end
+
+    -- Each page is a part of its own, so an error stops that page and no other.
+    local function makePage(t, page)
+        t.page = page
+        t.body = CreateFrame("Frame", nil, page)
+        t.body:SetAllPoints(page)
+        t.body.win = page.win        -- their lists ask the page for its window
+        t.part = ns.Part("page." .. t.id, "The " .. tostring(t.text) .. " page")
+        t.part:OnOff(function() say(t, "This page had an error and is off until you /reload.") end)
+    end
+
+    local function fillPage(t, arg)
+        if t.part.off or ns.dead then return end
+        if arg ~= nil then t.arg = arg end
+        local wait = isFn(spec.wait) and ns.Call(spec.wait, "the window's waiting text")
+        if type(wait) == "string" then return say(t, wait) end
+        if t.note then t.note:Hide() end
+        t.body:Show()
+        if not t.built then
+            t.built = true
+            if isFn(t.build) then t.part.Guard(t.build, t.text .. " page, build")(t.body) end
+        end
+        arg, t.arg = t.arg, nil
+        if isFn(t.fill) then t.part.Guard(t.fill, t.text .. " page")(t.body, arg) end
+    end
+
+    local function place()
+        local s = spot.Get()
+        if s then return Win.PlaceTop(f, s[1], s[2]) end
+        f:ClearAllPoints()
+        f:SetPoint(home[1], home[2], home[3], home[4], home[5])
+    end
+
+    local function show(id, arg)
+        shown = id
+        Win.PickTab(f, id)
+        Win.ShowPage(f, id, arg)
+    end
+
+    local tellOpen = ns.Guard(spec.onOpen or function() end, "window opened")
+    local tellClose = ns.Guard(spec.onClose or function() end, "window closed")
+
+    local function close()
+        if not f or not Win.IsOpen(f) then return end
+        Win.KeysOn(f, false)
+        D.CloseMenu()
+        Win.Shut(f)
+        tellClose()
+    end
+
+    -- The X, or the game's Escape in a fight. That Escape shuts an open menu and the
+    -- window's stand-in for it at once, in either order: the window then stays.
+    local function closeAsked()
+        local esc = f.escapeStandIn
+        if esc and not esc:IsShown() and (Widgets.menuOwner or menuShutAt == GetTime()) then
+            D.CloseMenu()
+            ns.After(0, function() if Win.IsOpen(f) then esc:Show() end end, "window and Escape")
+            return
+        end
+        close()
+    end
+
+    local function onKey(key)
+        if key ~= "ESCAPE" then return false end
+        if Widgets.menuOwner then D.CloseMenu() else close() end
+        return true
+    end
+
+    local function build()
+        local new = Win.New({ name = spec.name, w = spec.w, h = spec.h, portrait = spec.icon ~= nil })
+        home = { new:GetPoint(1) }
+        spot = Win.Spot(new, function() return isFn(spec.spot) and spec.spot() or nil end, part.Guard(place, "window place"))
+        new.onClose = part.Guard(closeAsked, "closing the window")
+        if spec.icon then Win.SetIcon(new, spec.icon) end
+        local names = {}
+        for i, t in ipairs(spec.tabs) do
+            local own = tabOf[t.id]
+            names[i] = { id = t.id, text = t.text }
+            Win.AddPage(new, t.id, {
+                Build = function(page) makePage(own, page) end,
+                Fill = function(_, arg) fillPage(own, arg) end,
+                -- what comes in piece by piece as the page opens
+                pieces = function()
+                    if not own.body:IsShown() or not (Win.Feel and isFn(Win.Feel.Pieces)) then return {} end
+                    return Win.Feel.Pieces(own.body)
+                end,
+                w = spec.w, h = spec.h,
+            })
+        end
+        Win.Tabs(new, names, part.Guard(function(id) show(id) end, "window tab"))
+        Win.Keys(new, part.Guard(onKey, "window key"))
+        Win.Drag(new, { reset = spot.Reset, save = function(x, y)
+            spot.Save(x, y)
+            -- a profile not saved yet is, from the player's first change on
+            if type(DUI.DB) == "table" then try(DUI.DB.Keep) end
+        end })
+        if type(DUI.Pad) == "table" and DUI.Pad.FOOTER_KEY then new.padKeys = { DUI.Pad.FOOTER_KEY } end
+        local resets = type(DUI.Movers) == "table" and DUI.Movers.onResetAll
+        if type(resets) == "table" then resets[#resets + 1] = function() spot.Reset() end end   -- /dui reset
+        -- DaylightUI's windows call this as they close too, with no menu open
+        if isFn(Widgets.CloseMenu) then
+            part.Wrap(Widgets, "CloseMenu", function(original, ...)
+                if Widgets.menuOwner then menuShutAt = GetTime() end
+                return original(...)
+            end)
+        end
+        f, win.frame = new, new
+        part:OnOff(function() try(Win.Shut, new) end)
+    end
+
+    function win.IsOpen() return f ~= nil and Win.IsOpen(f) == true end
+    function win.Tab() return (opening or win.IsOpen()) and shown or nil end
+
+    win.Sub = part.Guard(function()
+        if f then Win.SetTitle(f, spec.title, nil, isFn(spec.sub) and ns.Call(spec.sub, "window sub line") or "") end
+    end, "window sub line")
+
+    win.Refill = part.Guard(function()
+        if not win.IsOpen() then return end
+        local t = tabOf[shown]
+        keepScroll(t.body, function() fillPage(t) end)
+    end, "window refill")
+
+    local open = part.Guard(function(id, arg)
+        if not f then build() end
+        id = tabOf[id] and id or shown or spec.tabs[1].id
+        if win.IsOpen() then
+            f:Raise()
+            if id ~= shown then
+                show(id, arg)
+            elseif arg ~= nil then
+                fillPage(tabOf[id], arg)
+            end
+            return true
+        end
+        opening = true
+        f:SetScale(Win.Scale())
+        place()
+        win.Sub()
+        show(id, arg)
+        Win.Open(f)
+        f:Raise()
+        Win.KeysOn(f, true)
+        opening = false
+        tellOpen()
+        return true
+    end, "opening the window")
+    function win.Open(id, arg) return open(id, arg) == true end
+    win.Close = part.Guard(close, "closing the window")
+
+    D.Style(part.Guard(function()
+        if not win.IsOpen() then return end
+        local scale = Win.Scale()
+        if math.abs(f:GetScale() - scale) > 0.001 then
+            f:SetScale(scale)
+            place()
+            -- place() puts it at home, which another window may be covering
+            if Win.Room and isFn(Win.Room.Lay) then Win.Room.Lay() end
+        end
+        win.Sub()
+        win.Refill()
+    end, "window style"), "window style")
+
+    return win
+end
 
 ---------------------------------------------------------------------------
 -- The auction window: signals, tabs
@@ -540,14 +818,16 @@ end
 -- the item was meant for it: the window comes back and the box gets the name. The turn
 -- to Buy may come just before or just after the click is heard here.
 local linkBoxes = {}             -- { box, tab, lost = when it last lost the cursor }
-local link = {}                  -- name, at: the last Shift-clicked item. to, left: the box, and when Buy took over
+local link = {}                  -- name, at: the last Shift-clicked item. to, tab, left: the box, the tab to go back
+                                 -- to, and when Buy took over
+local tabNow                     -- the tab their window showed last
 
 local function linkToBox()
     if not (link.name and link.left) or math.abs(link.at - link.left) > 0.3 then return end
-    local name, to = link.name, link.to
+    local name, to, tab = link.name, link.to, link.tab
     wipe(link)
     ns.After(0, function()
-        if not D.ShowTab(to.tab) then return end
+        if not D.ShowTab(tab) then return end
         to.box:SetText(name)
         to.box:SetFocus()
     end, "item link")
@@ -561,10 +841,12 @@ end
 
 if works(windowPart) then
     D.OnAuction("Tab", function(id)
+        local before = tabNow
+        tabNow = id
         if id ~= "buy" then return end
         for _, entry in ipairs(linkBoxes) do
             if entry.box:HasFocus() or entry.lost == GetTime() then
-                link.to, link.left = entry, GetTime()
+                link.to, link.tab, link.left = entry, entry.tab or before, GetTime()
                 return linkToBox()
             end
         end
@@ -578,6 +860,86 @@ if works(windowPart) then
         link.name, link.at = name, GetTime()
         linkToBox()
     end, "item link")
+end
+
+---------------------------------------------------------------------------
+-- Our icon in the auction window's header and in the bag window's icon row
+---------------------------------------------------------------------------
+
+-- Their icons are files of their own Media folder. A promised hold puts our picture
+-- in its place; this file only has to be there.
+local STAND_IN = "ui-chevron.png"
+
+local function iconParts(spec)
+    local wanted, click = spec.wanted, ns.Guard(spec.onClick, tostring(spec.tip) .. " icon")
+    return function() return wanted == nil or (isFn(wanted) and try(wanted) and true or false) end,
+        function(_, button) click(button) end
+end
+
+-- Whether the icon in that row is there to be seen; nil without a row.
+local function iconShown(row, key)
+    local b = row and type(row.icons) == "table" and row.icons[key]
+    return b and b:IsShown() or false
+end
+
+local headerPart = auctionPart("daylight.headericon", "The Coffers button in the auction window")
+function D.HeaderIcon(spec)
+    if not works(headerPart) or not works(windowPart) or type(spec) ~= "table" or not isFn(spec.onClick) then return nil end
+    if not headerPart.Need(Win, { "HeaderIcon" }, "Win") or not headerPart.Need(me, { "SetIcon", "MoveIcon" }, "API") then
+        return nil
+    end
+    local wanted, click = iconParts(spec)
+    local icon, row = {}, nil
+    icon.Layout = headerPart.Guard(function() if row then row.Layout() end end, "auction window icon")
+    function icon.Shown() return row and iconShown(row, spec.key) end
+    whenBuilt(headerPart.Guard(function()
+        local f = AH.Window.frame
+        me.SetIcon(f:GetName(), spec.key, { icon = spec.icon })
+        me.MoveIcon(f:GetName(), spec.key, 99)     -- the last place, beside the X
+        Win.HeaderIcon(f, STAND_IN, function() return spec.tip, spec.line end, click, spec.key, { wanted = wanted })
+        row = f.headerIcons
+        headerPart:OnOff(function() try(me.HideIcon, f:GetName(), spec.key) end)
+    end, "auction window icon"), "auction window icon")
+    return icon
+end
+
+local bags = live and isFn(DUI.GetModule) and try(DUI.GetModule, DUI, "Bags")
+bags = type(bags) == "table" and type(bags.ns) == "table" and bags.ns or nil
+local bagPart = live and D.Feature("daylight.bags", "The Coffers button in the bag window") or nil
+if bagPart and not bags then bagPart:Disable("DaylightUI's bags are off", true) end
+
+function D.BagIcon(spec)
+    if not works(bagPart) or type(spec) ~= "table" or not isFn(spec.onClick) then return nil end
+    if not bagPart.Need(bags.Window, { "Create" }, "Bags.Window") or not bagPart.Need(me, { "SetIcon" }, "API") then
+        return nil
+    end
+    local wanted, click = iconParts(spec)
+    local icon, row = {}, nil
+    -- The window holds the game's item buttons, so nothing in it moves during a fight.
+    icon.Layout = function()
+        ns.AfterCombat(bagPart.Guard(function() if row then row.Layout() end end, "bag window icon"), "bagicon." .. spec.key)
+    end
+    function icon.Shown()
+        if row then return iconShown(row, spec.key) end
+    end
+    bagPart.Hook(bags.Window, "Create", function(made)
+        if row or type(made) ~= "table" or made.kind ~= "bag" then return end
+        local f = _G[made.name]
+        local r = type(f) == "table" and f.toolRow
+        if type(r) ~= "table" or not (isFn(r.Add) and isFn(r.Layout)) then
+            return bagPart:Disable("this DaylightUI's bag window has no icon row")
+        end
+        me.SetIcon("bags", spec.key, { icon = spec.icon })
+        local b = r.Add(spec.key, { icon = STAND_IN, tip = spec.tip, desc = spec.line, onClick = click, wanted = wanted }, true)
+        if isFn(bags.Window.Tip) then              -- the tooltip its other icons have
+            b.hover = b.Paint
+            bags.Window.Tip(b, spec.tip, spec.line)
+        end
+        row = r
+        r.Layout()
+        bagPart:OnOff(function() try(me.HideIcon, "bags", spec.key) end)
+    end)
+    return icon
 end
 
 ---------------------------------------------------------------------------
@@ -1537,6 +1899,7 @@ local HAS = {
     columnhead = function() return isFn(Widgets.ColumnHead) end,
     footer = function() return isFn(Parts.Footer) end,
     why = function() return isFn(Parts.Why) end,
+    tile = function() return isFn(Widgets.Tile) end,
     craft = function() return live and isFn(me.AttachCraftPane) and type(DUI.Craft) == "table" end,
     auction = auctionOn,
     tabs = function() return auctionOn() and works(windowPart) end,

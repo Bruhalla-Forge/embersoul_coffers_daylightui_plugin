@@ -42,7 +42,10 @@
 --   Ledger.Totals(charKey, days) -> { inn, out, net, bySource = { [key] = { inn, out } } }
 --   Ledger.DayPoints(charKey, days) -> { { x = day, inn, out, net }, ... }
 --   Ledger.Series(charKey, days) -> { { x = day, gold | nil }, ... }
---   Ledger.Recent(charKey, limit, filter) -> { { t, source, copper, detail, itemID, qty, charKey }, ... }
+--   Ledger.FirstDay(charKey) -> the first day the ledger knows of | nil
+--   Ledger.Recent(charKey, limit, filter, days) -> { { t, source, copper, detail, itemID, qty, charKey }, ... }
+--       newest first. limit: 50 without one, and as high as you like: each character has
+--       its own Data.LEDGER_RING newest entries.
 --   Ledger.Balance(charKey) -> { ok, expected, actual, diff } | nil
 --   Ledger.CopyText(charKey, days, filter) -> text
 -- charKey nil: every character on this market (Money and Balance: you). days nil:
@@ -807,6 +810,12 @@ function Ledger.OnMarket(charKey)
     return math.floor(total)
 end
 
+-- A saved day as it counts now: one a day ahead (see Data.lua) is today.
+local function dayOf(day, today)
+    day = tonumber(day)
+    return day == today + 1 and today or day
+end
+
 -- First day of a range of `days` days ending today (nil days = no limit).
 local function fromDay(days)
     days = tonumber(days)
@@ -821,7 +830,7 @@ function Ledger.Totals(charKey, days)
         local l = ledgerOf(e.c, false)
         if l and type(l.days) == "table" then
             for day, d in pairs(l.days) do
-                day = tonumber(day)
+                day = dayOf(day, today)
                 if day and type(d) == "table" and (not from or day >= from) and day <= today then
                     for src, s in pairs(d) do
                         if type(s) == "table" then
@@ -848,6 +857,7 @@ end
 -- The earliest day any of the characters has data for (start or entries).
 local function earliestDay(list)
     local first
+    local today = Data.Day()
     for _, e in ipairs(list) do
         local l = ledgerOf(e.c, false)
         if l then
@@ -857,7 +867,7 @@ local function earliestDay(list)
             end
             if type(l.days) == "table" then
                 for day in pairs(l.days) do
-                    day = tonumber(day)
+                    day = dayOf(day, today)
                     if day and (not first or day < first) then first = day end
                 end
             end
@@ -866,14 +876,19 @@ local function earliestDay(list)
     return first
 end
 
+function Ledger.FirstDay(charKey)
+    return earliestDay(charList(charKey))
+end
+
 -- Per-day { inn, out } summed over the characters.
 local function dayMap(list)
     local map = {}
+    local today = Data.Day()
     for _, e in ipairs(list) do
         local l = ledgerOf(e.c, false)
         if l and type(l.days) == "table" then
             for day, d in pairs(l.days) do
-                day = tonumber(day)
+                day = dayOf(day, today)
                 if day and type(d) == "table" then
                     local m = map[day]
                     if not m then
@@ -913,8 +928,10 @@ function Ledger.Series(charKey, days)
     local today = Data.Day()
     local from = fromDay(days) or earliestDay(list) or today
     from = math.max(from, today - MAX_DAYS + 1)
-    -- Each character's end-of-day balance, worked back from its money now.
-    local perChar = {}
+    -- Each character's end-of-day balance, worked back from its money now. Before a
+    -- character's own first day it stands at what it started with, so one that joined
+    -- later doesn't look like gold earned.
+    local perChar, first = {}, math.huge
     for _, e in ipairs(list) do
         local l = ledgerOf(e.c, false)
         local money = Ledger.Money(e.key)
@@ -923,9 +940,9 @@ function Ledger.Series(charKey, days)
             local nets = {}
             if type(l.days) == "table" then
                 for day, d in pairs(l.days) do
-                    day = tonumber(day)
+                    day = dayOf(day, today)
                     if day and type(d) == "table" then
-                        local n = 0
+                        local n = nets[day] or 0
                         for _, s in pairs(d) do
                             if type(s) == "table" then
                                 n = n + (tonumber(s.inn) or 0) - (tonumber(s.out) or 0)
@@ -940,19 +957,20 @@ function Ledger.Series(charKey, days)
                 if day > today then money = money - n end
             end
             local bal, b = {}, money
-            for day = today, math.max(from, startDay), -1 do
+            for day = today, from, -1 do
                 bal[day] = b
                 b = b - (nets[day] or 0)
             end
-            perChar[#perChar + 1] = { bal = bal, startDay = startDay }
+            perChar[#perChar + 1] = bal
+            first = math.min(first, startDay)
         end
     end
     local out = {}
     for day = from, today do
         local sum
-        for _, p in ipairs(perChar) do
-            local v = day >= p.startDay and p.bal[day] or nil
-            if v then sum = (sum or 0) + v end
+        if day >= first then
+            sum = 0
+            for _, bal in ipairs(perChar) do sum = sum + bal[day] end
         end
         out[#out + 1] = { x = day, gold = sum }
     end
@@ -967,8 +985,9 @@ local function matches(entry, filter)
     return entry.s == filter
 end
 
-function Ledger.Recent(charKey, limit, filter)
-    limit = math.max(1, math.min(Data.LEDGER_RING, math.floor(tonumber(limit) or 50)))
+function Ledger.Recent(charKey, limit, filter, days)
+    limit = math.max(1, math.floor(tonumber(limit) or 50))
+    local from = fromDay(days)
     local all = {}
     for _, e in ipairs(charList(charKey)) do
         local l = ledgerOf(e.c, false)
@@ -980,9 +999,9 @@ function Ledger.Recent(charKey, limit, filter)
             for step = 0, n - 1 do
                 local idx = ((pos - 1 - step) % n) + 1
                 local x = r.list[idx]
-                if type(x) == "table" and matches(x, filter) then
+                if type(x) == "table" and matches(x, filter) and (not from or Data.Day(tonumber(x.t) or 0) >= from) then
                     all[#all + 1] = {
-                        t = tonumber(x.t) or 0, source = x.s, copper = tonumber(x.c) or 0,
+                        n = #all, t = tonumber(x.t) or 0, source = x.s, copper = tonumber(x.c) or 0,
                         detail = x.d, itemID = x.i, qty = x.q, charKey = e.key,
                     }
                     got = got + 1
@@ -991,7 +1010,11 @@ function Ledger.Recent(charKey, limit, filter)
             end
         end
     end
-    table.sort(all, function(a, b) return a.t > b.t end)
+    -- n: entries of one second stay newest first.
+    table.sort(all, function(a, b)
+        if a.t ~= b.t then return a.t > b.t end
+        return a.n < b.n
+    end)
     for i = #all, limit + 1, -1 do all[i] = nil end
     return all
 end
@@ -1019,15 +1042,13 @@ function Ledger.CopyText(charKey, days, filter)
     local lines = {}
     lines[1] = string.format("EmberSoul Coffers ledger: %s, %s", charKey and names[charKey] or "all characters",
         from and string.format("last %d days", math.floor(tonumber(days))) or "all time")
-    for _, x in ipairs(Ledger.Recent(charKey, Data.LEDGER_RING, filter)) do
-        if not from or Data.Day(x.t) >= from then
-            local parts = { date("%Y-%m-%d %H:%M", x.t), names[x.charKey] or charName(x.charKey),
-                Ledger.SourceLabel(x.source), plainMoney(x.copper, true) }
-            local what = x.itemID and str(C_Item.GetItemNameByID(x.itemID)) or str(x.detail)
-            if what and x.qty and x.qty > 1 then what = what .. " x" .. x.qty end
-            if what then parts[#parts + 1] = what end
-            lines[#lines + 1] = table.concat(parts, "  ")
-        end
+    for _, x in ipairs(Ledger.Recent(charKey, Data.LEDGER_RING, filter, days)) do
+        local parts = { date("%Y-%m-%d %H:%M", x.t), names[x.charKey] or charName(x.charKey),
+            Ledger.SourceLabel(x.source), plainMoney(x.copper, true) }
+        local what = x.itemID and str(C_Item.GetItemNameByID(x.itemID)) or str(x.detail)
+        if what and x.qty and x.qty > 1 then what = what .. " x" .. x.qty end
+        if what then parts[#parts + 1] = what end
+        lines[#lines + 1] = table.concat(parts, "  ")
     end
     local tot = Ledger.Totals(charKey, days)
     local inn, out = tot.inn, tot.out

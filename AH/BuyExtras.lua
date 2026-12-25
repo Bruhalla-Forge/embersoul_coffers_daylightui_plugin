@@ -122,7 +122,7 @@ end, "buy tab average")
 
 local WIDTH, EDGE = 300, 16
 local RANGES = { 14, 30, 90 }
-local FACTS = { "Lowest seen", "Usual", "Listed", "Sold a day", "You own", "Your cost" }
+local FACTS = { "Lowest seen", "Usual", "Listed", "Sales per day", "You own", "Your cost" }
 
 local P = {}               -- the panel's pieces
 local range = 30

@@ -12,6 +12,9 @@
 -- A price item is { m = lowest, q = listed, t = seen at, n = times seen,
 --   h = { day, min, qty, day, min, qty, ... },     daily points, ascending
 --   w = { week, min, qty, ... } }                  older weeks, ascending
+-- Days are Data.Day() numbers, the player's own calendar days. Data from 0.1 and
+-- from the old addon counted UTC days instead, so its newest day can be one ahead
+-- of today for a few hours: readers take that day as today.
 -- h holds a point only for a day whose numbers differ from the point before
 -- it; the days between, up to the day of t, have the earlier point's numbers.
 -- w has one entry for every week it covers.
@@ -387,8 +390,30 @@ end
 -- Time
 ---------------------------------------------------------------------------
 
+-- Days from 1 January 1970 to a calendar date.
+local function dayNumber(y, m, d)
+    if m <= 2 then y, m = y - 1, m + 12 end
+    return 365 * y + floor(y / 4) - floor(y / 100) + floor(y / 400) + floor((153 * (m - 3) + 2) / 5) + d - 719469
+end
+
+local QUARTER = 900      -- clocks everywhere change day, and to summer time, on a quarter of an hour
+local MAX_QUARTERS = 4000
+local dayAt, dayCount = {}, 0   -- quarter of an hour -> its day
+
+-- The day of a time on the player's own clock, as a whole number that goes up by
+-- one each midnight: day * 86400 is that date at 0:00 in UTC, and day 0 was a
+-- Thursday. t nil: now.
 function Data.Day(t)
-    return floor((t or time()) / DAY)
+    t = t or time()
+    local quarter = floor(t / QUARTER)
+    local day = dayAt[quarter]
+    if day then return day end
+    -- Outside these years the clock functions give up; so does a nonsense time.
+    local c = t >= DAY and t < 32503680000 and date("*t", quarter * QUARTER)
+    day = c and dayNumber(c.year, c.month, c.day) or floor(t / DAY)
+    if dayCount >= MAX_QUARTERS then dayAt, dayCount = {}, 0 end
+    dayAt[quarter], dayCount = day, dayCount + 1
+    return day
 end
 
 function Data.Week(day)

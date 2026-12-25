@@ -281,7 +281,7 @@ function Tooltip.Advice(itemID, count, bound)
                      or ("About " .. money(sale) .. " after the cut.") }
     end
     if vendor > 0 and not bound and not (usual and usual > 0) and facts.quality ~= Enum.ItemQuality.Poor then
-        return { key = "unknown", text = "No price yet", reason = "Scan or search the auction house first.", role = "LABEL" }
+        return { key = "unknown", text = "No price yet", reason = "Search the auction house first.", role = "LABEL" }
     end
     if vendor > 0 then return { key = "vendor", text = "Sell to a vendor", reason = why, note = note, role = "VALUE" } end
     return nil
@@ -326,7 +326,7 @@ end
 local function perDayLine(out, itemID)
     local n = price("GetPerDay", itemID)
     if not n or n < 0.05 then return end
-    out[#out + 1] = { "Sells per day", n >= 10 and ("~" .. floor(n + 0.5)) or string.format("~%.1f", n) }
+    out[#out + 1] = { "Sales per day", n >= 10 and ("~" .. floor(n + 0.5)) or string.format("~%.1f", n) }
 end
 
 -- "You, Anna, Bert +2"

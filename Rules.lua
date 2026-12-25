@@ -327,7 +327,7 @@ function Rules.UnderText(r)
 end
 
 local function floorText(r)
-    if r.floor == "cost" then return "crafting cost + " .. r.floorPct .. "%" end
+    if r.floor == "cost" then return "your cost + " .. r.floorPct .. "%" end
     if r.floor == "vendor" then return "what a vendor pays, after the auction house's cut" end
     if r.floor == "usual" then
         if r.floorPct == 100 then return "the usual price" end
@@ -404,7 +404,7 @@ function Rules.Why(rule, info, res)
     end
     if res.noFloorData then
         if r.floor == "cost" then
-            return "No crafting cost is known for this item, so your floor can't be checked. The rule gives " .. plain(res.price) .. "."
+            return "It isn't known what this item cost you, so your floor can't be checked. The rule gives " .. plain(res.price) .. "."
         end
         if r.floor == "vendor" then
             return "What a vendor pays isn't loaded yet, so your floor can't be checked. The rule gives " .. plain(res.price) .. "."
@@ -461,7 +461,7 @@ function Rules.Example(rule, sample)
     end
     if sample.usual then start = start .. ", a usual price of " .. plain(sample.usual) end
     if r.floor == "cost" then
-        start = start .. (sample.cost and (", a crafting cost of " .. plain(sample.cost)) or ", no crafting cost known")
+        start = start .. (sample.cost and (", a cost of " .. plain(sample.cost)) or ", no cost known")
     elseif r.floor == "vendor" and sample.vendor and sample.vendor > 0 then
         start = start .. ", a vendor paying " .. plain(sample.vendor)
     end

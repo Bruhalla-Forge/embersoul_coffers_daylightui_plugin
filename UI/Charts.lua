@@ -1,7 +1,8 @@
 -- EmberSoul Coffers: charts (GPL-3.0, see Core.lua).
 --
--- Two charts in DaylightUI's fonts and colors. Each is a plain frame: anchor it
--- and give it a width; it draws again when its size or the player's style changes.
+-- Two charts and a list of bars in DaylightUI's fonts and colors. Each is a plain
+-- frame: anchor it and give it a width; it draws again when its size or the player's
+-- style changes.
 --
 --   local chart = Charts.Line(parent, opts)
 --   chart:Set(series, opts)    series = { { points = { { day, value }, ... },
@@ -29,6 +30,14 @@
 --   onHover  fn(day | nil)
 -- role: "accent", a name from API.Colors() ("LABEL", "GOOD", ...), or { r, g, b }.
 -- chart:Clear() empties it, chart:Redraw() draws again.
+--
+--   local list = Charts.HBars(parent, opts)     a row for each thing: words, a bar, an amount
+--   list:Set(rows)   rows = { { label, value, text, tip, key }, ... }, as sorted by you.
+--       text: the words on the right (default: value as gold). tip: another line for the
+--       tooltip, which has the whole label and the share of the total. Your own fields stay.
+--   opts = { role = "GOOD", row = 24, max = 8, onClick = fn(row), empty = "Nothing yet" }
+--       More rows than max: the last line says "and N more", its tooltip names them.
+--   list:Height() -> px. The frame sets its own height; anchor its top, left and right.
 --
 -- The readout under the mouse follows the cursor in an OnUpdate that is only set
 -- while the mouse is over the chart.
@@ -78,8 +87,8 @@ end
 
 local function dayText(day)
     if day == Data.Day() then return "Today" end
-    -- Day numbers count from 1970 in UTC, so the date is read in UTC too.
-    if day > 10000 then return (date("!%b %d", day * 86400)) end
+    -- day * 86400 is that date at 0:00 in UTC, whatever the player's clock says.
+    if day > 10000 then return date("!%b ", day * 86400) .. tonumber((date("!%d", day * 86400))) end
     return tostring(day)
 end
 
@@ -719,6 +728,179 @@ function Charts.Bars(parent, opts)
     return c
 end
 
+---------------------------------------------------------------------------
+-- Bars lying down, one a row
+---------------------------------------------------------------------------
+
+local lists = setmetatable({}, { __mode = "k" })   -- every one, for repaints
+local ROW_GAP, BAR_H, MIN_BAR = 10, 8, 24
+
+local function rowValue(r)
+    if r.text ~= nil then return tostring(r.text) end
+    return valid(r.value) and D.Money(r.value) or "-"
+end
+
+local function showRowTip(b)
+    local s = b.list
+    local c = API.Colors()
+    GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+    if b.rest then
+        GameTooltip:SetText(b.label:GetText(), c.TITLE[1], c.TITLE[2], c.TITLE[3])
+        for i = b.rest, #s.rows do
+            local r = s.rows[i]
+            GameTooltip:AddDoubleLine(tostring(r.label or ""), rowValue(r), c.TEXT[1], c.TEXT[2], c.TEXT[3],
+                c.VALUE[1], c.VALUE[2], c.VALUE[3])
+        end
+    else
+        local r = b.data
+        GameTooltip:SetText(tostring(r.label or ""), c.TITLE[1], c.TITLE[2], c.TITLE[3], 1, true)
+        local words = rowValue(r)
+        if s.total > 0 and valid(r.value) and r.value > 0 then
+            local pct = floor(r.value * 100 / s.total + 0.5)
+            words = words .. " (" .. (pct < 1 and "under 1" or pct) .. "% of the total)"
+        end
+        GameTooltip:AddLine(words, c.VALUE[1], c.VALUE[2], c.VALUE[3])
+        if r.tip then GameTooltip:AddLine(tostring(r.tip), c.LABEL[1], c.LABEL[2], c.LABEL[3], true) end
+    end
+    GameTooltip:Show()
+end
+
+local function hideRowTip(b)
+    b.lit:Hide()
+    if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
+end
+
+local function makeRow(s, i)
+    local b = CreateFrame("Button", nil, s.frame)
+    b.list = s
+    b:SetHeight(s.rowH)
+    b:SetPoint("TOPLEFT", s.frame, "TOPLEFT", 0, -(i - 1) * s.rowH)
+    b:SetPoint("RIGHT", s.frame, "RIGHT", 0, 0)
+    b.lit = b:CreateTexture(nil, "BACKGROUND")
+    b.lit:SetAllPoints(b)
+    b.lit:Hide()
+    b.label = newText(b, "small", "LEFT")
+    b.label:SetPoint("LEFT", b, "LEFT", 0, 0)
+    b.value = newText(b, "small", "RIGHT")
+    b.value:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+    b.track = b:CreateTexture(nil, "ARTWORK", nil, 0)
+    b.bar = b:CreateTexture(nil, "ARTWORK", nil, 1)
+    b.bar:SetPoint("LEFT", b.track, "LEFT", 0, 0)
+    b:SetScript("OnEnter", ns.Guard(function(self)
+        if s.opts.onClick and not self.rest then self.lit:Show() end
+        showRowTip(self)
+    end, "bar list tooltip"))
+    b:SetScript("OnLeave", ns.Guard(hideRowTip, "bar list tooltip"))
+    b:SetScript("OnHide", ns.Guard(hideRowTip, "bar list tooltip"))
+    b:SetScript("OnClick", ns.Guard(function(self)
+        if s.opts.onClick and self.data then s.opts.onClick(self.data) end
+    end, "bar list click"))
+    s.lines[i] = b
+    return b
+end
+
+local function drawList(s)
+    local W, n = s.frame:GetWidth(), #s.rows
+    local cut = n > s.max
+    local whole = cut and s.max - 1 or n   -- rows with a bar; a cut list ends on "and N more"
+    s.empty:SetShown(n == 0)
+    s.empty:SetText(s.opts.empty or "Nothing yet")
+    ink(s.empty, "LABEL")
+
+    local labelW, valueW, top = 0, 0, 0
+    s.total = 0
+    for i, r in ipairs(s.rows) do
+        if valid(r.value) and r.value > 0 then
+            s.total = s.total + r.value
+            if i <= whole then top = max(top, r.value) end
+        end
+    end
+    for i = 1, cut and whole + 1 or whole do
+        local b, r = s.lines[i] or makeRow(s, i), s.rows[i]
+        b.rest = i > whole and i or nil
+        b.data = not b.rest and r or nil
+        b.label:SetText(b.rest and ("and " .. (n - whole) .. " more") or tostring(r.label or ""))
+        b.value:SetText(b.rest and "" or rowValue(r))
+        ink(b.label, b.rest and "LABEL" or "TEXT")
+        ink(b.value, valid(r.value) and r.value > 0 and "VALUE" or "LABEL")
+        if not b.rest then
+            labelW = max(labelW, math.ceil(b.label:GetUnboundedStringWidth()) + 1)
+            valueW = max(valueW, math.ceil(b.value:GetUnboundedStringWidth()) + 1)
+        end
+        b:Show()
+    end
+    for i = (cut and whole + 1 or whole) + 1, #s.lines do
+        s.lines[i].data, s.lines[i].rest = nil, nil
+        s.lines[i]:Hide()
+    end
+    if not valid(W) or W < 20 then return end   -- no size yet: OnSizeChanged draws again
+
+    -- The amount is always whole; long words are cut short before the bar goes.
+    valueW = min(valueW, W)
+    labelW = min(labelW, max(floor(W * 0.4), W - valueW - ROW_GAP * 2 - floor(W * 0.35)))
+    local room = W - labelW - valueW - ROW_GAP * 2
+    local bars = room >= MIN_BAR
+    if not bars then labelW = max(1, W - valueW - ROW_GAP) end
+    local scale = s.frame:GetEffectiveScale()
+    local r, g, b3 = colorOf(s.opts.role or "GOOD")
+    local lr, lg, lb = colorOf("LABEL")
+    for i = 1, cut and whole + 1 or whole do
+        local b = s.lines[i]
+        local value = b.data and b.data.value
+        b.lit:SetColorTexture(lr, lg, lb, 0.10)
+        b.label:SetWidth(b.rest and W or labelW)
+        b.track:SetShown(bars and not b.rest)
+        b.track:SetColorTexture(lr, lg, lb, 0.12)
+        b.track:ClearAllPoints()
+        b.track:SetPoint("LEFT", b, "LEFT", labelW + ROW_GAP, 0)
+        b.track:SetSize(max(1, room), BAR_H)
+        local on = bars and valid(value) and value > 0
+        b.bar:SetShown(on and true or false)
+        if on then
+            b.bar:SetColorTexture(r, g, b3, 0.9)
+            b.bar:SetSize(PixelUtil.GetNearestPixelSize(room * value / top, scale, 2), BAR_H)
+        end
+    end
+end
+
+function Charts.HBars(parent, opts)
+    local c = CreateFrame("Frame", nil, parent)
+    local s = { frame = c, opts = type(opts) == "table" and opts or {}, rows = {}, lines = {}, total = 0 }
+    s.rowH = s.opts.row or 24
+    s.max = max(2, s.opts.max or 8)
+    s.empty = newText(c, "small", "LEFT")
+    s.empty:SetWordWrap(true)
+    s.empty:SetPoint("TOPLEFT", c, "TOPLEFT", 0, -5)
+    s.empty:SetPoint("RIGHT", c, "RIGHT", 0, 0)
+    s.draw = function()
+        drawList(s)
+        c:SetHeight(c:Height())
+    end
+    c:SetHeight(s.rowH)
+    c:SetScript("OnSizeChanged", ns.Guard(function(_, w)
+        if w == s.width then return end   -- only the height, which is ours
+        s.width = w
+        s.draw()
+    end, "bar list"))
+
+    function c:Height()
+        local n = min(#s.rows, s.max)
+        if n > 0 then return n * s.rowH end
+        return max(s.rowH, math.ceil(s.empty:GetStringHeight() or 0) + 10)
+    end
+    function c:Set(rows)
+        s.rows = {}
+        for _, r in ipairs(type(rows) == "table" and rows or {}) do
+            if type(r) == "table" then s.rows[#s.rows + 1] = r end
+        end
+        ns.Call(s.draw, "bar list")
+    end
+    lists[c] = s
+    ns.Call(s.draw, "bar list")
+    return c
+end
+
 D.Style(function()
     for _, s in pairs(all) do redraw(s) end
+    for _, s in pairs(lists) do ns.Call(s.draw, "bar list") end
 end, "chart style")

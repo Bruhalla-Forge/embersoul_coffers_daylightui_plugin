@@ -1,9 +1,21 @@
--- EmberSoul Coffers: the Shopping tab in DaylightUI's auction window (GPL-3.0, see Core.lua).
+-- EmberSoul Coffers: the shopping list on screen (GPL-3.0, see Core.lua).
 --
+-- One view, shown in two places: the Shopping tab in DaylightUI's auction window
+-- (added below) and the Shopping page of the Coffers window (Window/ShoppingPage.lua).
 -- Left: what is still to buy, what a vendor sells in a group of its own. Right: the
 -- recipes it is for. Top right: a box to add an item by hand. Bottom: Buy next
 -- (opens the next item on DaylightUI's Buy tab with the amount filled in), Search
 -- all, copy as text and clear. The list itself is ShoppingList.lua.
+--
+--   ns.ShopTab.View(page, opts) -> view
+--       Builds the list on page, a frame about 960 x 585. Call it once per page. Each
+--       view has its own sorting, add box and status line, and repaints itself while
+--       it is on screen, when the list, the prices or DaylightUI's style change.
+--       opts.away     the page also shows away from the auction house: Buy next and
+--                     Search all are off there, with the reason in their tooltips
+--       opts.linkTab  the auction window's tab the page is on, for Shift-clicked items;
+--                     nil outside that window
+--       view.Paint()  paints it now. Call it each time the page shows.
 --
 -- Also used by the profession panel (Craft/Pane.lua):
 --   ns.ShopTab.Copy()                  the list as text in a box to copy from
@@ -25,12 +37,15 @@ local SIDE_W = 250               -- the recipes' column
 local SEP = "  \194\183  "
 local TIMES = "\195\151"
 
-local V = {}                     -- the page's pieces, once built
-local S = { sort = "cost", desc = true, said = nil }   -- said = { text, role }
+-- Every view built. A view V holds its page and pieces, how its table is sorted
+-- (sort, desc), its status words (said = { text, role }), V.Say(text, role) and the
+-- V.Guard its handlers go through.
+local views = {}
 
-local paint                      -- defined under Painting
-
-local function visible() return V.page ~= nil and V.page:IsVisible() end
+-- Paints every view on screen. One that fails doesn't stop the other.
+local function repaint()
+    for _, V in ipairs(views) do V.Repaint() end
+end
 
 ---------------------------------------------------------------------------
 -- Text and colors
@@ -45,11 +60,6 @@ local function newText(parent, size, justify)
     local fs = API.Text(parent, size, justify or "LEFT")
     fs:SetWordWrap(false)
     return fs
-end
-
-local function say(text, role)
-    S.said = text and { text = text, role = role or "LABEL" } or nil
-    if visible() then paint() end
 end
 
 ---------------------------------------------------------------------------
@@ -265,8 +275,8 @@ local function fillGroup(b, row)
     b.words:SetTextColor(API.Accent())
 end
 
-local function sorted(list)
-    local id, desc = S.sort, S.desc
+local function sorted(V, list)
+    local id, desc = V.sort, V.desc
     table.sort(list, function(a, b)
         a, b = a.item, b.item
         local x, y = a[id], b[id]
@@ -282,27 +292,28 @@ local function sorted(list)
     return list
 end
 
-local function tableRows()
+local function tableRows(V)
     local buy, vendor = {}, {}
     for _, r in ipairs(Shopping.GetList()) do
         local to = r.vendor and vendor or buy
         -- the rows carry their items one level down: kind and dim are the table's
         to[#to + 1] = { kind = "line", item = r, itemID = r.itemID }
     end
-    sorted(buy)
+    sorted(V, buy)
     if #vendor > 0 then
         buy[#buy + 1] = { kind = "group", dim = true, text = "From a vendor" .. SEP .. "not searched here" }
-        for _, r in ipairs(sorted(vendor)) do buy[#buy + 1] = r end
+        for _, r in ipairs(sorted(V, vendor)) do buy[#buy + 1] = r end
     end
     return buy
 end
 
-local function onRowClick(b, row, _, button)
+local function onRowClick(V, b, row, button)
     if not row.item then return end
-    if button == "RightButton" then return Tab.ItemMenu(b, row.item, say) end
-    if row.item.vendor then return say("A vendor sells " .. row.item.name .. ".") end
-    local ok, why = Shopping.BuyItem(row.itemID)
-    say(not ok and why or nil, "WARN")
+    if button == "RightButton" then return Tab.ItemMenu(b, row.item, V.Say) end
+    if row.item.vendor then return V.Say("A vendor sells " .. row.item.name .. ".") end
+    local ok, why = nil, Shopping.WhyClosed()
+    if not why then ok, why = Shopping.BuyItem(row.itemID) end
+    V.Say(not ok and why or nil, "WARN")
 end
 
 ---------------------------------------------------------------------------
@@ -317,20 +328,20 @@ local function itemOf(words)
     return nil
 end
 
-local function addTyped()
+local function addTyped(V)
     local words = strtrim(V.item:GetText() or "")
-    if words == "" then return say("Type an item's name first, or Shift-click one into the box.") end
+    if words == "" then return V.Say("Type an item's name first, or Shift-click one into the box.") end
     local id = itemOf(words)
-    if not id then return say("The game doesn't know that name yet. Shift-click the item, or type its number.", "WARN") end
+    if not id then return V.Say("The game doesn't know that name yet. Shift-click the item, or type its number.", "WARN") end
     local qty = tonumber(V.qty:GetText()) or 1
     if qty < 1 then qty = 1 end
-    if not Shopping.Add(id, qty) then return say("Nothing can be saved right now.", "WARN") end
+    if not Shopping.Add(id, qty) then return V.Say("Nothing can be saved right now.", "WARN") end
     V.item:SetText("")
     V.qty:SetText("")
     V.item:ClearFocus()
     V.qty:ClearFocus()
     local name = Shopping.ItemInfo(id)
-    say(string.format("Added %d %s %s.", qty, TIMES, name))
+    V.Say(string.format("Added %d %s %s.", qty, TIMES, name))
 end
 
 ---------------------------------------------------------------------------
@@ -342,7 +353,7 @@ local function charName(key)
     return type(c) == "table" and type(c.name) == "string" and c.name or tostring(key or "?")
 end
 
-local function paintRecipes()
+local function paintRecipes(V)
     local s = V.stack
     if not s then return end
     local c = API.Colors()
@@ -359,52 +370,80 @@ local function paintRecipes()
         elseif e.ready then sub, color = "all materials here", c.GOOD end
         s:Line({ icon = e.icon or 134400, text = e.name, sub = sub, subColor = color,
                  value = TIMES .. e.count, id = "recipe" .. e.index,
-                 onClick = ns.Guard(function(b) Tab.RecipeMenu(b, e) end, "shopping recipe"),
-                 onRightClick = ns.Guard(function(b) Tab.RecipeMenu(b, e) end, "shopping recipe") })
+                 onClick = V.Guard(function(b) Tab.RecipeMenu(b, e) end, "shopping recipe"),
+                 onRightClick = V.Guard(function(b) Tab.RecipeMenu(b, e) end, "shopping recipe") })
     end
     s:End()
     s:ScrollTo(at)
 end
 
-local function buttonTip(text)
+-- Why a button that needs the auction house is off right now | nil.
+local function whyNoBuy(V)
+    return V.away and Shopping.WhyClosed() or nil
+end
+local function whyNoSearch(V)
+    if not V.away then return nil end
+    if not D.AtAuction() then return "Open the auction house first." end
+    return not D.Has("requests") and "DaylightUI's auction house is off." or nil
+end
+
+-- What a button does, and why it is off when the auction house is missing.
+local function buttonTip(text, why)
     return function()
-        local c = API.Colors().TEXT
-        GameTooltip:AddLine(text, c[1], c[2], c[3], true)
+        local c = API.Colors()
+        GameTooltip:AddLine(text, c.TEXT[1], c.TEXT[2], c.TEXT[3], true)
+        if why then GameTooltip:AddLine(why, c.WARN[1], c.WARN[2], c.WARN[3], true) end
     end
 end
 local TIPS = {
-    next = buttonTip("Opens the next item on the Buy tab with the amount filled in. You buy it there. Press again to skip to the one after."),
-    search = buttonTip("Looks up today's lowest price for everything on the list."),
+    next = "Opens the next item on the Buy tab with the amount filled in. You buy it there. Press again to skip to the one after.",
+    search = "Looks up today's lowest price for everything on the list.",
 }
 
-local function searchAll()
-    local ok, why = Shopping.SearchAll(ns.Guard(function(_, _, finished)
-        if finished then S.said = { text = "Search done.", role = "LABEL" } end
-        if visible() then paint() end
+local function searchAll(V)
+    local ok, why = Shopping.SearchAll(V.Guard(function(_, _, finished)
+        if finished then V.said = { text = "Search done.", role = "LABEL" } end
+        repaint()
     end, "shopping search progress"))
-    say(not ok and why or nil, "WARN")
+    V.said = not ok and why and { text = why, role = "WARN" } or nil
+    repaint()   -- the other view's button counts along
 end
 
-local function buyNext()
+local function buyNext(V)
     local ok, why = Shopping.BuyNext()
-    say(not ok and why or nil, "WARN")
+    V.Say(not ok and why or nil, "WARN")
 end
 
-local function paintFooter(count)
+local function paintFooter(V, count)
     if not V.foot then return end
     local done, total = Shopping.Searching()
+    local noBuy, noSearch = whyNoBuy(V), whyNoSearch(V)
     V.foot:Set({
-        { text = "Buy next", primary = count > 0, off = count == 0, onClick = ns.Guard(buyNext, "shopping buy next"), tip = TIPS.next },
-        { text = done and string.format("Searching %d of %d", done, total) or "Search all", off = count == 0 or done ~= nil,
-          onClick = ns.Guard(searchAll, "shopping search all"), tip = TIPS.search },
-        { text = "Copy as text", off = count == 0, onClick = ns.Guard(function() Tab.Copy() end, "shopping copy") },
+        { text = "Buy next", primary = count > 0 and not noBuy, off = count == 0 or noBuy ~= nil,
+          onClick = V.Guard(function() buyNext(V) end, "shopping buy next"), tip = buttonTip(TIPS.next, noBuy) },
+        { text = done and string.format("Searching %d of %d", done, total) or "Search all",
+          off = count == 0 or done ~= nil or noSearch ~= nil,
+          onClick = V.Guard(function() searchAll(V) end, "shopping search all"), tip = buttonTip(TIPS.search, noSearch) },
+        { text = "Copy as text", off = count == 0, onClick = V.Guard(function() Tab.Copy() end, "shopping copy") },
         { text = "Clear list", off = count == 0 and #Shopping.Recipes() == 0,
-          onClick = ns.Guard(function(b) Tab.Clear(b, say) end, "shopping clear") },
+          onClick = V.Guard(function(b) Tab.Clear(b, V.Say) end, "shopping clear") },
     })
 end
 
-function paint()
-    if not V.page or V.broken then return end
+-- The line under the total when there is nothing to answer.
+local function hint(V, count, unpriced)
+    if count == 0 then return "" end
+    local noBuy, noSearch = whyNoBuy(V), whyNoSearch(V)
+    if unpriced > 0 then
+        return string.format(noSearch and "%d without a price: Search all gets them at the auction house."
+            or "%d without a price: press Search all.", unpriced)
+    end
+    if not noBuy then return "Click an item to open it on Buy. Right-click for more." end
+    return (D.AtAuction() and noBuy or "Open the auction house to search and buy.") .. " Right-click an item for more."
+end
+
+local function paint(V)
+    if V.broken then return end
     local copper, count, unpriced = Shopping.Total()
     if count == 0 then
         V.sum:SetText("Your shopping list is empty")
@@ -412,40 +451,35 @@ function paint()
         V.sum:SetText(string.format("%d %s, about %s", count, count == 1 and "item" or "items", D.Money(copper)))
     end
     ink(V.sum, "TITLE")
-    local said = S.said
-    if said then
-        V.said:SetText(said.text)
-    elseif unpriced > 0 then
-        V.said:SetText(string.format("%d without a price: press Search all.", unpriced))
-    else
-        V.said:SetText(count > 0 and "Click an item to open it on Buy. Right-click for more." or "")
-    end
-    ink(V.said, said and said.role or "LABEL")
+    local said = V.said
+    V.status:SetText(said and said.text or hint(V, count, unpriced))
+    ink(V.status, said and said.role or "LABEL")
 
-    V.table:SetRows(tableRows(), true)
+    V.table:SetRows(tableRows(V), true)
     V.empty:SetShown(count == 0)
     ink(V.empty, "LABEL")
     V.empty:SetText(#Shopping.Recipes() > 0 and "Nothing left to buy: you have it all, or it's in the mail."
         or "Add recipes from your profession window, or an item with the box above.")
-    paintRecipes()
-    paintFooter(count)
+    paintRecipes(V)
+    paintFooter(V, count)
 end
 
 ---------------------------------------------------------------------------
--- The page
+-- The view
 ---------------------------------------------------------------------------
 
-local function build(page)
+local function build(V, page)
+    local addNow = V.Guard(function() addTyped(V) end, "shopping add")
     V.sum = newText(page, "head")
     V.sum:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -14)
-    V.said = newText(page, "small")
-    V.said:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -38)
-    V.said:SetWidth(520)
+    V.status = newText(page, "small")
+    V.status:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -38)
+    V.status:SetWidth(520)
 
     local add = API.Button(page, "Add", 26)
     add:SetWidth(60)
     add:SetPoint("TOPRIGHT", page, "TOPRIGHT", -EDGE, -14)
-    add:SetScript("OnClick", ns.Guard(addTyped, "shopping add"))
+    add:SetScript("OnClick", addNow)
     V.qty = API.Input(page, { numeric = true, justify = "CENTER", maxLetters = 4, hint = "1" })
     V.qty:SetWidth(50)
     V.qty:SetPoint("RIGHT", add, "LEFT", -6, 0)
@@ -453,16 +487,15 @@ local function build(page)
     V.item = API.Input(page, { hint = "Add an item by name", itemNames = true })
     V.item:SetWidth(220)
     V.item:SetPoint("RIGHT", V.qty, "LEFT", -6, 0)
-    D.LinkBox(V.item, "cofferslist")
+    D.LinkBox(V.item, V.linkTab)
     for _, box in ipairs({ V.item, V.qty }) do
-        box:SetScript("OnEnterPressed", ns.Guard(addTyped, "shopping add"))
+        box:SetScript("OnEnterPressed", addNow)
     end
 
     if not (D.Has("table") and D.Has("itemicon")) then
         V.sum:SetText("This DaylightUI can't draw the list here.")
-        V.said:SetText("It still shows in the profession window, and with /coffers list.")
+        V.status:SetText("It still shows in the profession window, and with /coffers list.")
         V.broken = true
-        V.page = page
         return
     end
     V.table = D.Table(page, {
@@ -470,15 +503,15 @@ local function build(page)
         rowHeight = { line = 38, group = 30 },
         make = { line = makeLine, group = makeGroup },
         fill = { line = fillLine, group = fillGroup },
-        onSort = ns.Guard(function(id, desc)
-            S.sort, S.desc = id, desc
-            V.table:SetRows(tableRows(), true)
+        onSort = V.Guard(function(id, desc)
+            V.sort, V.desc = id, desc
+            V.table:SetRows(tableRows(V), true)
         end, "shopping sort"),
-        onClick = ns.Guard(onRowClick, "shopping row"),
+        onClick = V.Guard(function(b, row, _, button) onRowClick(V, b, row, button) end, "shopping row"),
         onEnter = function(b, row) if row.item then Tab.ItemTip(b, row.item) end end,
         onLeave = hideTip,
     })
-    V.table.head:SetSort(S.sort, S.desc)
+    V.table.head:SetSort(V.sort, V.desc)
     V.empty = API.Text(V.table.view, "body", "CENTER")
     V.empty:SetPoint("CENTER", V.table.view, "CENTER", 0, 0)
     V.empty:SetWidth(420)
@@ -491,19 +524,56 @@ local function build(page)
         V.stack = D.Stack(side, { top = 0, bottom = 0, side = 0 })
     end
     V.foot = D.Footer(page)
-    V.page = page
 end
 
+function Tab.View(page, opts)
+    opts = opts or {}
+    local V = { page = page, away = opts.away == true, linkTab = opts.linkTab, sort = "cost", desc = true }
+    -- errors count apart for each place, so one can't switch off the other
+    function V.Guard(fn, where) return ns.Guard(fn, V.away and where .. ", Coffers window" or where) end
+    function V.Paint() paint(V) end
+    V.Repaint = V.Guard(function()
+        if page:IsVisible() then paint(V) end
+    end, "shopping view")
+    function V.Say(text, role)
+        V.said = text and { text = text, role = role or "LABEL" } or nil
+        V.Repaint()
+    end
+    build(V, page)
+    -- an answer from an earlier look says nothing about now
+    if V.away then ns.HookScript(page, "OnHide", function() V.said = nil end, "shopping view hidden") end
+    views[#views + 1] = V
+    return V
+end
+
+ns.Listen("ShoppingChanged", repaint, "shopping views")
+D.Style(repaint, "shopping view colors")
+
+---------------------------------------------------------------------------
+-- The auction house: the tab there, and the buttons elsewhere that need it
+---------------------------------------------------------------------------
+
+local tab   -- the view on the auction window's tab
 D.AddTab("cofferslist", "Shopping", {
-    build = build,
-    fill = function() paint() end,
+    build = function(page) tab = Tab.View(page, { linkTab = "cofferslist" }) end,
+    fill = function() if tab then tab.Paint() end end,
     shown = function() return ns.Opt("ah.shopping") ~= false end,
 })
+D.OnAuction("WindowClosed", function()
+    if tab then tab.said = nil end
+end, "shopping tab closed")
 
-ns.Listen("ShoppingChanged", function()
-    if visible() then paint() end
-end, "shopping tab")
-D.OnAuction("WindowClosed", function() S.said = nil end, "shopping tab closed")
-D.Style(function()
-    if visible() then paint() end
-end, "shopping tab colors")
+-- A frame later: by then the auction house and its window both know they're open or shut.
+local function houseChanged()
+    ns.Debounce("shopping auction house", 0, function()
+        for _, V in ipairs(views) do
+            if V.away then
+                V.said = nil
+                V.Repaint()
+            end
+        end
+    end)
+end
+for _, signal in ipairs({ "Opened", "Closed", "WindowOpened", "WindowClosed" }) do
+    D.OnAuction(signal, houseChanged, "shopping auction house")
+end

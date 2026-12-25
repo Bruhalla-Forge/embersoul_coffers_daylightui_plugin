@@ -8,4 +8,6 @@
 	</Binding>
 	<Binding name="CLICK EmberSoulCoffersDaylightRepostNextButton:LeftButton" category="BINDING_HEADER_EMBERSOULCOFFERSDAYLIGHT">
 	</Binding>
+	<Binding name="CLICK EmberSoulCoffersDaylightToggleButton:LeftButton" category="BINDING_HEADER_EMBERSOULCOFFERSDAYLIGHT">
+	</Binding>
 </Bindings>

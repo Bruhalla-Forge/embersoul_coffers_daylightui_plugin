@@ -17,7 +17,7 @@ Made for **WoW: Forever**.
 | Tab | What it's for |
 |---|---|
 | **Overview** | Gold on hand for all your characters on this auction house, today, the last 30 days and gold on the market. A chart of your gold over time, where it came from and went, and a savings goal if you want one |
-| **Ledger** | Every bit of gold in and out, as a list, a graph, by day, by item or by character |
+| **Ledger** | Every bit of gold in and out, in five views |
 | **Prices** | Any item's price history, how many were listed, sales per day, how much the price swings, and its cheapest and most expensive days of the week. Your best earners, too |
 | **What to make** | Your characters' recipes, ranked by profit and how fast they sell |
 | **Shopping** | Your shopping list, wherever you are |
@@ -25,13 +25,22 @@ Made for **WoW: Forever**.
 - **Best moves**, on the Overview, points out what's worth doing now: a profitable craft, an item selling well under its usual price, auctions you've been undercut on, and gold waiting in your mail.
 - **What to make** shows who can craft each recipe and which materials are missing. Show only profitable recipes, ones you can craft now, or ones that sell at least 10 a day. One click puts the materials on your shopping list.
 
-### Gold tracking
-- Counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions, on every character you play.
-- **Five views:** a List of every entry, a Graph, Days (or weeks, or months), Items you choose to follow, and Characters. Look at your whole account or one character.
-- **Find anything:** search by item, player, quest or note, pick a source or a zone, or hide small amounts. Small loot from the same hour and zone is one line that opens up.
-- **See how you're doing:** gold per hour this session, this week against the week before, and a **savings goal** that tells you about how many days are left.
-- **Make it yours:** right-click an entry to move it to another source or add a note.
-- **It remembers.** The newest 10,000 entries of each character are kept ready, or up to 50,000 if you like, and 60,000 for all your characters together. Older ones are packed away for a year, or for as long as you choose, and you can load them again when you want to look back. Totals by day are kept for good.
+### The Ledger
+Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions, on every character you play. Look at your whole account or one character, in five views:
+
+| View | What it shows |
+|---|---|
+| **List** | Every entry, with bars and totals by source or by zone. Small loot from the same hour and zone is one line that opens up |
+| **Graph** | What you earned and spent, or your gold over time, by day, week or month. Click a bar to see its entries |
+| **Days** | One line for each day, week or month, with its biggest source |
+| **Items** | The items you choose to follow: how many you bought and sold, and what that earned and cost you |
+| **Characters** | Gold on hand, earned, spent and net for each character |
+
+- **Find anything.** Search by item, player, quest or note, pick a source or a zone, or hide small amounts. You can copy the list as text.
+- **See how you're doing.** Gold per hour this session, and how the days you're looking at compare with the ones before.
+- **Set a savings goal** for one character or all of them. The Overview shows how far along you are and about how many days are left.
+- **Make it yours.** Right-click an entry to move it to another source or add a note.
+- **It remembers.** Each character's newest 10,000 entries are kept ready, or up to 50,000 if you like, and up to 60,000 for all your characters together. Older ones are packed away for a year, or for as long as you choose, and you can load them again to look back. Totals by day are kept for good.
 - Gold that changed while the plugin wasn't running is listed as **Not seen**, so the ledger can still match your real gold. The Ledger tab tells you whether it does.
 - DaylightUI's own ledger counts only mail and auctions, so the two show different totals.
 
@@ -104,8 +113,6 @@ Gold tracking, tooltips and the Coffers window work without the last two.
 1. Install DaylightUI.
 2. Install this plugin like any other addon. Its folder is `EmberSoul_Coffers_Daylight`.
 3. Log in. The settings are in DaylightUI's options, in the **EmberSoul Coffers** section.
-
-**Coming from the old, standalone EmberSoul Coffers?** Leave it on for the first login. The plugin copies its data, then asks you to switch the old addon off and `/reload`.
 
 ---
 

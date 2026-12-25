@@ -253,7 +253,8 @@ local function reagentTip(b, r)
     local c = API.Colors()
     if r.unit then
         local from = Cost.SourceLabel(r.source)
-        GameTooltip:AddLine(D.Money(r.unit) .. " each" .. (from and SEP .. from or ""), c.LABEL[1], c.LABEL[2], c.LABEL[3])
+        GameTooltip:AddDoubleLine("Price each" .. (from and SEP .. from or ""), D.Money(r.unit),
+            c.LABEL[1], c.LABEL[2], c.LABEL[3], c.VALUE[1], c.VALUE[2], c.VALUE[3])
     else
         GameTooltip:AddLine("No price yet.", c.WARN[1], c.WARN[2], c.WARN[3])
     end

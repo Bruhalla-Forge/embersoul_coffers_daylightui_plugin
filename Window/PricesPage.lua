@@ -421,7 +421,7 @@ local function makeTiles(parent)
             local c = API.Colors()
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:SetText(title, c.TITLE[1], c.TITLE[2], c.TITLE[3])
-            GameTooltip:AddLine(text, c.VALUE[1], c.VALUE[2], c.VALUE[3], true)
+            GameTooltip:AddLine(D.TipLine(text), c.VALUE[1], c.VALUE[2], c.VALUE[3], true)
             if more then GameTooltip:AddLine(more, c.LABEL[1], c.LABEL[2], c.LABEL[3], true) end
             GameTooltip:Show()
         end, "prices page tile"))

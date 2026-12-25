@@ -481,7 +481,7 @@ ns.me.AddTooltipLines("item", ns.Guard(function(lines, data)
     lines.Section("Coffers")
     for _, row in ipairs(rows) do
         if row.text then
-            lines.Text(row.text, roleColor(colors, row.role))
+            lines.Text(D.TipLine(row.text), roleColor(colors, row.role))
         else
             lines.Row(row[1], row[2], roleColor(colors, row[3]))
         end

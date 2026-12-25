@@ -305,7 +305,9 @@ local function makeCell(parent, withIcon)
             GameTooltip:Show()
         elseif spec.tip then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetText(spec.tip, nil, nil, nil, nil, true)
+            local c = API.Colors()
+            GameTooltip:SetText(spec.name, c.TITLE[1], c.TITLE[2], c.TITLE[3], 1, true)
+            GameTooltip:AddLine(D.TipLine(spec.tip), c.TEXT[1], c.TEXT[2], c.TEXT[3], true)
             GameTooltip:Show()
         end
     end, "rules tab line"))

@@ -95,6 +95,7 @@
 --       to open, move and close in a fight.
 --   D.Text(parent, size, justify) -> API.Text; a "RIGHT" one keeps the coins of its money in line
 --   D.Right(text, size) -> the same for a text that is only measured or handed on
+--   D.TipLine(text) -> a sentence for a tooltip, its coins level with the words
 --   D.MoneyWide(page, most, write) -> px for a right-aligned column of money up to most copper
 --   D.EDGE_ROOM: what D.Stack and D.Table leave free at their right edge (s:Width() and t.head:Layout(w) count it in)
 --   D.Settings() -> our module's live saved table in the player's profile | nil before login
@@ -388,6 +389,20 @@ function D.Right(text, size)
     return text .. BLANK .. math.floor((coins - 1) * 0.3 * (size or 13) + 0.5) .. "|t"
 end
 
+-- The game lifts a coin in a text by the room between the text's lines, so in a sentence
+-- it sits too high. room: that text's SetSpacing.
+local TEXT_ROOM, WHY_ROOM = 3, 2     -- DaylightUI's, for its sentences and its Why cards
+local function level(text, room)
+    if ns.IsSecret(text) or type(text) ~= "string" or room == 0 then return text end
+    return (text:gsub("(|T[^|:]-coin%-%a+[^|:]*:0:0:0:)0:", "%1-" .. room .. ":"))
+end
+-- Its Rich tooltip has that room in sentences, not in the two sides of a double line. An
+-- item's card writes the coins of added lines anew: money goes in a double line there.
+function D.TipLine(text)
+    if API.TooltipStyle() ~= "rich" then return text end
+    return level(text, TEXT_ROOM)
+end
+
 function D.Text(parent, size, justify)
     local fs = API.Text(parent, size, justify)
     if justify == "RIGHT" then
@@ -489,6 +504,12 @@ local function coinsInLine(stack)
             return section(self, label, opts)
         end
     end
+    if isFn(stack.Text) then
+        local text = stack.Text
+        stack.Text = function(self, words, opts)
+            return text(self, level(words, type(opts) == "table" and opts.spacing or TEXT_ROOM), opts)
+        end
+    end
     if isFn(stack.Line) then
         local line = stack.Line
         stack.Line = function(self, spec)
@@ -526,7 +547,14 @@ function D.QualityColor(quality)
     return 1, 1, 1
 end
 function D.Footer(page, opts) if isFn(Parts.Footer) then return Parts.Footer(page, opts) end end
-function D.Why(parent) if isFn(Parts.Why) then return Parts.Why(parent) end end
+function D.Why(parent)
+    local card = isFn(Parts.Why) and Parts.Why(parent) or nil
+    if type(card) == "table" and isFn(card.Set) then
+        local set = card.Set
+        card.Set = function(self, text) return set(self, level(text, WHY_ROOM)) end
+    end
+    return card
+end
 function D.Tile(parent) if isFn(Widgets.Tile) then return Widgets.Tile(parent) end end
 function D.CloseMenu() try(Widgets.CloseMenu) end
 

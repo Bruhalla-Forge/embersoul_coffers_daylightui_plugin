@@ -902,8 +902,8 @@ local function showRowTip(b)
             local pct = floor(r.value * 100 / s.total + 0.5)
             words = words .. " (" .. (pct < 1 and "under 1" or pct) .. "% of the total)"
         end
-        GameTooltip:AddLine(words, c.VALUE[1], c.VALUE[2], c.VALUE[3])
-        if r.tip then GameTooltip:AddLine(tostring(r.tip), c.LABEL[1], c.LABEL[2], c.LABEL[3], true) end
+        GameTooltip:AddLine(D.TipLine(words), c.VALUE[1], c.VALUE[2], c.VALUE[3])
+        if r.tip then GameTooltip:AddLine(D.TipLine(tostring(r.tip)), c.LABEL[1], c.LABEL[2], c.LABEL[3], true) end
     end
     GameTooltip:Show()
 end

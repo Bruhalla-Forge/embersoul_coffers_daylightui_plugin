@@ -63,8 +63,8 @@ local function addWhere(r)
         bags, bank = bags + where.bags, bank + where.bank
         for _, n in pairs(where.alts) do alts = alts + n end
     end
-    local c = API.Colors().LABEL
-    if r.unit then GameTooltip:AddLine(D.Money(r.unit) .. " each", c[1], c[2], c[3]) end
+    local c, v = API.Colors().LABEL, API.Colors().VALUE
+    if r.unit then GameTooltip:AddDoubleLine("Price each", D.Money(r.unit), c[1], c[2], c[3], v[1], v[2], v[3]) end
     GameTooltip:AddLine(string.format("In your bags %d, bank %d, other characters %d", bags, bank, alts), c[1], c[2], c[3], true)
     GameTooltip:Show()
 end

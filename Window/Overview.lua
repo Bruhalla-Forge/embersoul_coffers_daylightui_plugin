@@ -157,7 +157,7 @@ local function addLines(lines)
         if type(line) == "table" then
             GameTooltip:AddDoubleLine(line[1], line[2], a[1], a[2], a[3], v[1], v[2], v[3])
         else
-            GameTooltip:AddLine(line, a[1], a[2], a[3], true)
+            GameTooltip:AddLine(D.TipLine(line), a[1], a[2], a[3], true)
         end
     end
 end
@@ -448,7 +448,20 @@ local function moveTip(b)
     if m.state ~= "ok" or not m.itemID then return Kit.Tip(b, m.title, m.line, "ANCHOR_RIGHT") end
     GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
     GameTooltip:SetItemByID(m.itemID)
-    addLines({ " ", m.title, m.line })
+    local lines = { " ", m.title }
+    if m.perDay and (m.profit or m.low and m.usual) then
+        if m.profit then
+            lines[3] = { "Profit each", D.Money(m.profit) }
+        else
+            lines[3], lines[4] = { "Lowest price", D.Money(m.low) }, { "Usual price", D.Money(m.usual) }
+        end
+        lines[#lines + 1] = { "Sells", "~" .. m.perDay .. " a day" }
+        local who = m.charKey and not m.isMe and Data.db and Data.db.chars[m.charKey]
+        if type(who) == "table" and who.name then lines[#lines + 1] = { "Made by", who.name } end
+    else
+        lines[3] = m.line
+    end
+    addLines(lines)
     GameTooltip:Show()
 end
 

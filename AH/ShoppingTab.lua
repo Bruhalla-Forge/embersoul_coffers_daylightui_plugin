@@ -477,24 +477,29 @@ local function fillBand(b, row, cols)
     place(b, b.cost, cols.cost.x + cols.cost.w - row.costW, row.costW)
 end
 
--- Each group's rows by the column the player picked, those without a value last.
+-- Two rows by name; the item's number settles two of the same name.
+local function byName(a, b)
+    return a.name < b.name or (a.name == b.name and a.itemID < b.itemID)
+end
+
+-- What is still to buy, by the column the player picked. Rows without a value there are
+-- kept apart and go below the others, whichever way the column is sorted.
 local function sorted(V, list)
-    local id, desc, out = V.sort, V.desc, {}
+    local column, down = V.sort, V.desc and true or false
+    local filled, blank = {}, {}
     for _, r in ipairs(list) do
-        if r.missing > 0 then out[#out + 1] = r end
-    end
-    table.sort(out, function(a, b)
-        local x, y = a[id], b[id]
-        if x ~= y then
-            if x == nil then return false end
-            if y == nil then return true end
-            if desc then return x > y end
-            return x < y
+        if r.missing > 0 then
+            local part = r[column] == nil and blank or filled
+            part[#part + 1] = r
         end
-        if a.name ~= b.name then return a.name < b.name end
-        return a.itemID < b.itemID
+    end
+    table.sort(filled, function(a, b)
+        if a[column] == b[column] then return byName(a, b) end
+        return (a[column] > b[column]) == down
     end)
-    return out
+    table.sort(blank, byName)
+    for _, r in ipairs(blank) do filled[#filled + 1] = r end
+    return filled
 end
 
 -- The least the columns take for these groups, at any text size.

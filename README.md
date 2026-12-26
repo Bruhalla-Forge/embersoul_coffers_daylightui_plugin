@@ -132,7 +132,6 @@ If DaylightMogul runs your auction house or professions instead of DaylightUI, w
 - It never edits DaylightUI's files. Only `Daylight.lua` touches DaylightUI's inner workings, and it checks that each piece exists first.
 - If a piece is missing after a DaylightUI update, or something in the plugin errors, only that part switches off, with a line in chat. DaylightUI keeps working.
 - If a selling rule errors, the item is held. It never goes up at a price the rule didn't set.
-- It buys, posts and cancels nothing by itself.
 
 | File | What it does |
 |---|---|

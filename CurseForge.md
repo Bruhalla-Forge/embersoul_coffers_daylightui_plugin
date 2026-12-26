@@ -160,7 +160,6 @@ If DaylightMogul runs your auction house or professions instead of DaylightUI, w
 - Sales per day and disenchanting results are estimates.
 - Undercut alerts come while DaylightUI's auction window is open.
 - The side window needs room next to the auction window. If your screen is too narrow, it stays closed and its button says why.
-- It buys, posts and cancels nothing by itself.
 - If a DaylightUI update changes something the plugin uses, only that part switches off, with a line in chat. DaylightUI keeps working.
 - The plugin is in English only.
 

@@ -18,7 +18,7 @@ This page describes version 0.4.0.
 - A rule can cover single items, whole item types such as trade goods, or everything else. Six ready-made rules are there to start from, also right on the Sell tab.
 - The Sell tab warns you when a price would leave you with less than the item cost you.
 - No rule applies until you pick one, and a price you type always wins. DaylightUI still does the searching, confirming and posting.
-- The **Expired** list on the Rules tab shows what came back unsold, and auctions you cancelled after being undercut. **Repost** posts them again, one item at a time, and My auctions has a link to it.
+- The **Expired** list on the Rules tab shows what came back unsold, and auctions you canceled after being undercut. **Repost** posts them again, one item at a time, and My auctions has a link to it.
 - A line in chat when someone undercuts one of your auctions, while the auction window is open.
 
 ### Shopping list
@@ -38,7 +38,7 @@ A panel on the right of DaylightUI's auction window, on every tab, with six view
 | **Shopping** | What is left to buy, and the next item |
 | **Price** | Price history, sales per day, what you own and what it cost you, for the item you have open |
 | **Deals** | Items under your Deal price that sell every day |
-| **Watchlist** | Your DaylightUI favorites, with today's price and how it changed this week |
+| **Watchlist** | Your DaylightUI favorites, with the lowest price last seen and how the usual price changed this week |
 | **Craft** | The best things to make, with a + that puts the materials on your list |
 | **Today** | What needs you, and today's auction gold |
 

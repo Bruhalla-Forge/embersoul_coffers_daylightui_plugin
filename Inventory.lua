@@ -7,9 +7,10 @@
 --   * The bank is read only while it is open; the saved copy is used after that.
 --   * Until Data.CanWrite() the counts live in memory only.
 --
--- Public: Inv.GetOwned(itemID), Inv.GetOwnedSet(), Inv.BagSlots(), Inv.Refresh(),
--- Inv.BankOpen().
--- Signal: InventoryChanged(charKey), at login, then only when a count changed.
+-- Public: Inv.GetOwned(itemID), Inv.Where(itemID), Inv.GetOwnedSet(), Inv.BagSlots(),
+-- Inv.Refresh(), Inv.BankOpen().
+-- Signal: InventoryChanged(charKey), at login, then only when a count changed or a
+-- character was forgotten.
 
 local ADDON, ns = ...
 local Inv, Data = ns.Inv, ns.Data
@@ -191,6 +192,22 @@ local function myBankCount(itemID)
     return 0
 end
 
+-- Calls fn(charKey, character, bags, bank) for every other character on this market
+-- who has the item.
+local function eachAlt(itemID, fn)
+    local db = Data.db
+    if not db then return end
+    local me, market = Data.CharKey(), Data.MarketKey()
+    for key, c in pairs(db.chars) do
+        if key ~= me and type(c) == "table" and type(c.inv) == "table"
+                and (c.market == nil or market == nil or c.market == market) then
+            local bags = type(c.inv.bags) == "table" and tonumber(c.inv.bags[itemID]) or 0
+            local bank = type(c.inv.bank) == "table" and tonumber(c.inv.bank[itemID]) or 0
+            if bags + bank > 0 then fn(key, c, bags, bank) end
+        end
+    end
+end
+
 -- -> total, { bags = n, bank = n, alts = { [charKey] = n } }. Alts: only
 -- characters on the same market, since they can mail it over.
 function Inv.GetOwned(itemID)
@@ -200,22 +217,36 @@ function Inv.GetOwned(itemID)
     detail.bags = live.bags[itemID] or 0
     detail.bank = myBankCount(itemID)
     local total = detail.bags + detail.bank
-    local db = Data.db
-    if not db then return total, detail end
-    local me, market = Data.CharKey(), Data.MarketKey()
-    for key, c in pairs(db.chars) do
-        if key ~= me and type(c) == "table" and type(c.inv) == "table"
-                and (c.market == nil or market == nil or c.market == market) then
-            local n = 0
-            if type(c.inv.bags) == "table" then n = n + (tonumber(c.inv.bags[itemID]) or 0) end
-            if type(c.inv.bank) == "table" then n = n + (tonumber(c.inv.bank[itemID]) or 0) end
-            if n > 0 then
-                detail.alts[key] = n
-                total = total + n
-            end
-        end
-    end
+    eachAlt(itemID, function(key, _, bags, bank)
+        detail.alts[key] = bags + bank
+        total = total + bags + bank
+    end)
     return total, detail
+end
+
+-- The same by character: { bags, bank, chars = { { charKey, name, isMe, bags, bank,
+-- count }, ... } }. bags and bank are this character's. chars: only those who have any,
+-- me first, then by name; their counts add up to GetOwned's total.
+function Inv.Where(itemID)
+    itemID = tonumber(itemID)
+    local out = { bags = 0, bank = 0, chars = {} }
+    if not itemID then return out end
+    out.bags, out.bank = live.bags[itemID] or 0, myBankCount(itemID)
+    local list = out.chars
+    eachAlt(itemID, function(key, c, bags, bank)
+        local name = type(c.name) == "string" and c.name or tostring(key):match("^([^%-]+)") or tostring(key)
+        list[#list + 1] = { charKey = key, name = name, isMe = false, bags = bags, bank = bank, count = bags + bank }
+    end)
+    table.sort(list, function(a, b)
+        if a.name ~= b.name then return a.name < b.name end
+        return tostring(a.charKey) < tostring(b.charKey)
+    end)
+    if out.bags + out.bank > 0 then
+        local me = Data.CharKey()
+        table.insert(list, 1, { charKey = me, name = Data.Me().name or tostring(me or "?"):match("^([^%-]+)"), isMe = true,
+                                bags = out.bags, bank = out.bank, count = out.bags + out.bank })
+    end
+    return out
 end
 
 -- This character's bag slots: { { bag, slot, itemID, count, link, quality, icon,
@@ -256,6 +287,11 @@ Data.AddKeepCheck(function(itemID) return Inv.GetOwnedSet()[itemID] == true end)
 
 ns.Listen("PlayerReady", function() refresh(false, true) end, "inventory login")
 ns.Listen("DataReady", function() ownedSet = nil end, "inventory data")
+-- What a forgotten character had is gone from every count.
+ns.Listen("CharForgotten", function()
+    ownedSet = nil
+    ns.Fire("InventoryChanged", Data.CharKey())
+end, "inventory forgotten")
 
 ns.On("BAG_UPDATE_DELAYED", refreshSoon, "inventory bags")
 

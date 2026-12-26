@@ -1,665 +1,641 @@
 -- EmberSoul Coffers: the Overview page of the Coffers window (GPL-3.0, see Core.lua).
 --
--- Four numbers on top. Left: gold over time, where it came from and what it went to;
--- a click on a bar opens the Ledger with that source and range. Right: the best moves
--- right now, each with the button that takes you there, and the newest entries. With a
--- savings goal (Goal.lua) a line under the numbers shows how far along it is.
---
--- Also the small pieces this page and the Ledger page share:
---   Window.Kit
---     Kit.Ink(text, role), Kit.Text(parent, size, justify) -> a text on one line
---     Kit.Short(copper, sign) -> money for a narrow spot: no copper from one gold up,
---         no silver from a hundred
---     Kit.RANGES = { { days, text, tip }, ... }   days 0 is all time
---     Kit.Days(days) -> days | nil, as the engines want it. Kit.Range(days) -> "last 14 days"
---     Kit.Source(key) -> a source's name, short enough for a column
---     Kit.What(entry) -> "Silk Cloth x20" | nil, what a ledger entry was about
---     Kit.Chars() -> { { charKey, label, class, isMe }, ... } on this market, you first
---     Kit.Known(charKey, chars) -> charKey, or nil when it isn't one of them
---     Kit.CharMenu(owner, chars, current, onPick(charKey | nil))
---     Kit.OnlyOne(chars) -> why there is only one to pick | nil
---     Kit.Tip(owner, title, lines, anchor)   lines: texts, or { left, right }
---     Kit.HideTip(owner), Kit.EntryTip(owner, entry, last line, anchor)
---     Kit.Chip(parent, text, onClick, tip, where) -> chip; chip.tip: text or lines
---     Kit.Fit(chip, text, max)   writes it, cut short past max pixels
---     Kit.Row(page, chips, x) -> x   places the shown ones side by side; a chip's .before
---         is more room in front of it
---     Kit.Size(page) -> w, h   also before the game has laid it out
+-- On top the savings goal (Goal.lua), the range and the character that this page shares with
+-- the Ledger, then three numbers. Left: gold over time, where it came from and what it went
+-- to; a click on a bar opens the Ledger with that source. Right: what to do now (Todo.lua),
+-- a full row for each thing to do and a small grey line for each kind with nothing right now,
+-- and under it as many of the newest entries as there is room for. The right side is laid out
+-- again only when its set of rows changes. Without any data every part keeps its place, in
+-- grey. The box "Choose what shows" has a switch for each kind of thing to do.
 
 local ADDON, ns = ...
 if ns.idle then return end
 
 local API, D, Data, Ledger = ns.API, ns.D, ns.Data, ns.Ledger
-local Charts, Maths, Shopping, Window = ns.Charts, ns.Maths, ns.Shopping, ns.Window
-local Goal = ns.Goal
+local Charts, Maths, Window = ns.Charts, ns.Maths, ns.Window
+local Goal, Todo, Kit = ns.Goal, ns.Todo, ns.Kit
+local ink, newText = Kit.Ink, Kit.Text
 
-local EDGE = 16
-local CHIPS_Y = 60
+local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
+
+local EDGE = Kit.EDGE
 local SEP = "  \194\183  "
-local TRACKING_OFF = "Gold tracking is off. Turn it on in the Coffers options."
 
----------------------------------------------------------------------------
--- Shared with the Ledger page
----------------------------------------------------------------------------
+local TILE_Y, TILE_H = 46, 48
+local HEAD_Y, HEAD_H = 104, 22        -- the headings under the numbers
+local BOTTOM = 12                     -- kept free under both sides
+local RIGHT_W, BETWEEN, GAP = 384, 24, 20   -- the right side; between the sides; between the two bar lists
+local BARS, BARS_USUAL, BAR_ROW = 7, 6, 24  -- most rows of a bar list, what is kept free for one, one's height
+local TODO_H, TODO_LEAST = 41, 40     -- one thing to do, and when it gets tight
+local TODO_ICON, RECENT_ICON = 30, 28
+local QUIET_H, QUIET_X, MARK_W = 21, 200, 16   -- a small grey line; where the second of two begins
+local RECENT_H, RECENT_LEAST, RECENT_MOST = 38, 2, 6
+local NOTE_H = 26
 
-local Kit = {}
-Window.Kit = Kit
-
-Kit.TRACKING_OFF = TRACKING_OFF
-
-function Kit.Ink(fs, role)
-    local c = API.Colors()[role]
-    if c then fs:SetTextColor(c[1], c[2], c[3]) end
-end
-local ink = Kit.Ink
-
-function Kit.Text(parent, size, justify)
-    local fs = D.Text(parent, size, justify or "LEFT")
-    fs:SetWordWrap(false)
-    return fs
-end
-local newText = Kit.Text
-
-function Kit.Short(copper, sign)
-    local size = math.abs(copper)
-    local step = size >= 1000000 and 10000 or size >= 10000 and 100 or 1
-    local n = math.floor(size / step) * step
-    return D.Money(copper < 0 and -n or n, { sign = sign, color = false })
-end
-
-Kit.RANGES = {
-    { days = 7, text = "7 days" },
-    { days = 14, text = "14 days" },
-    { days = 30, text = "30 days" },
-    { days = 0, text = "All", tip = "Everything since Coffers started counting." },
+local ICONS = "Interface\\Icons\\"
+local COINS, NOTE = ICONS .. "inv_misc_coin_02", ICONS .. "INV_Misc_Note_02"
+local PLAIN = {                       -- for a row that isn't about one item
+    undercut = COINS, expired = COINS, ending = COINS, ended = COINS, mail = NOTE,
+    scan = ICONS .. "INV_Misc_Spyglass_03", prices = ICONS .. "INV_Misc_Spyglass_03",
+    recipes = ICONS .. "INV_Scroll_04", entry = ICONS .. "inv_misc_coin_01",
 }
 
-function Kit.Days(days) return days > 0 and days or nil end
+-- What stands in grey where there is nothing to list yet.
+local USUAL = { ["in"] = { "ahSale", "vendorSale", "loot", "quest", "mailPlayer" },
+                out = { "ahBuy", "repair", "ahDeposit", "travel", "training" } }
+local EXAMPLES = { "loot", "vendorSale", "repair", "quest" }
 
-function Kit.Range(days) return days > 0 and "last " .. days .. " days" or "all time" end
+local V = {}                          -- the page's pieces
+local layRight, openChoose
 
-local SHORT = { ahBuy = "Auction buys", ahCancel = "Cancel fees", mailPlayer = "Player mail" }
-function Kit.Source(key) return SHORT[key] or Ledger.SourceLabel(key) end
+local function guard(fn, where) return ns.Guard(fn, "overview " .. where) end
 
-local nameless = {}   -- items shown by number until the game has loaded their names
+local function tracking() return ns.Opt("ledger.on") ~= false end
 
-local function gameName(itemID)
-    local name = C_Item.GetItemNameByID(itemID)
-    if not ns.IsSecret(name) and type(name) == "string" and name ~= "" then return name end
+-- What the Ledger page opens with from here: this character and range.
+local function ledger(more)
+    local arg = { char = Kit.SharedChar(), days = Kit.SharedDays() }
+    for k, v in pairs(more or {}) do arg[k] = v end
+    Window.Open("ledger", arg)
 end
 
-function Kit.What(e)
-    local name = e.itemID and gameName(e.itemID)
-    if not name and type(e.detail) == "string" and e.detail ~= "" then name = e.detail end
-    if not name and e.itemID then
-        name = (Shopping.ItemInfo(e.itemID))   -- asks the game for it; ShoppingChanged when it has it
-        nameless[e.itemID] = true
+local function nameOf(charKey, chars)
+    for _, c in ipairs(chars) do
+        if c.charKey == charKey then return c.label end
     end
-    if name and type(e.qty) == "number" and e.qty > 1 then name = name .. " x" .. e.qty end
-    return name
 end
 
-ns.Listen("ShoppingChanged", function()
-    local came = false
-    for itemID in pairs(nameless) do
-        if gameName(itemID) then
-            nameless[itemID] = nil
-            came = true
+---------------------------------------------------------------------------
+-- The first row, and the three numbers
+---------------------------------------------------------------------------
+
+-- With one character the range stands at the right edge by itself.
+local function paintTop()
+    V.char.Paint()
+    local two = V.char:IsShown()
+    Kit.Slot(V.char, V.page, 2, 1)
+    Kit.Slot(V.range, V.page, two and 1 or 2, 1)
+    V.range.Paint()
+    V.goal:SetWidth((Kit.Size(V.page)) - 2 * EDGE - (two and 2 or 1) * (Kit.SLOT + Kit.GAP) - Kit.GAP)
+    V.goal.Paint(Goal.Progress())
+end
+
+-- In the look of DaylightUI's tiles, with a larger number.
+local function makeTile(page)
+    local t = CreateFrame("Frame", nil, page)
+    t:SetHeight(TILE_H)
+    t.ground = t:CreateTexture(nil, "BACKGROUND")
+    t.ground:SetColorTexture(1, 1, 1, 0.035)
+    t.ground:SetAllPoints(t)
+    for _, side in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" }, { "TOPLEFT", "BOTTOMLEFT", true },
+                            { "TOPRIGHT", "BOTTOMRIGHT", true } }) do
+        local line = API.Rule(t, side[3])
+        line:SetPoint(side[1], t, side[1], 0, 0)
+        line:SetPoint(side[2], t, side[2], 0, 0)
+    end
+    t.value = newText(t, "title")
+    t.value:SetPoint("TOPLEFT", t, "TOPLEFT", 9, -6)
+    t.value:SetPoint("RIGHT", t, "RIGHT", -9, 0)
+    t.caption = newText(t, "tiny")
+    t.caption:SetPoint("BOTTOMLEFT", t, "BOTTOMLEFT", 9, 6)
+    t.caption:SetPoint("RIGHT", t, "RIGHT", -9, 0)
+    t:EnableMouse(true)
+    Kit.AddTip(t, function() return t.title end, function() return t.tip end, "overview number")
+    return t
+end
+
+local function setTile(t, copper, caption, tip, sign)
+    t.title, t.tip = caption, tip
+    t.value:SetText(Kit.Short(copper, sign))
+    ink(t.value, sign and copper ~= 0 and (copper > 0 and "GOOD" or "BAD") or "VALUE")
+    t.caption:SetText(string.upper(caption))
+    ink(t.caption, "LABEL")
+end
+
+-- What stands behind a net amount, to the copper.
+local function netTip(t, first)
+    local lines = { first, { "Earned", D.Money(t.inn) }, { "Spent", D.Money(t.out) }, { "Net", D.Money(t.net, { sign = true }) } }
+    if t.notSeen ~= 0 then
+        lines[#lines + 1] = "Includes " .. D.Money(t.notSeen, { sign = true }) .. " that changed while Coffers was off."
+    end
+    return lines
+end
+
+local function paintTiles(char, days)
+    local range = Kit.Days(days)
+    local t = Ledger.Totals(char, range)
+    local tip = netTip(t, "What came in, less what went out.")
+    local each, covered = Maths.Average(char, range)
+    tip[#tip + 1] = { "Average a day" .. ((days == 0 or covered < days) and " (" .. covered .. (covered == 1 and " day" or " days")
+        .. " so far)" or ""), D.Money(each, { sign = true }) }
+    setTile(V.tiles[1], t.net, days > 0 and "Last " .. days .. " days" or "All time", tip, true)
+    local today = Ledger.Totals(char, 1)
+    setTile(V.tiles[2], today.net, "Today", netTip(today, "Since midnight."), true)
+    local market = Ledger.OnMarket(char)
+    setTile(V.tiles[3], market, "On the market", { { "Asking price", D.Money(market) },
+        "What your active auctions ask for together, before the auction house's cut." })
+end
+
+---------------------------------------------------------------------------
+-- The left side
+---------------------------------------------------------------------------
+
+local function paintSources(side, char, days)
+    local rows, total = Maths.Sources(char, Kit.Days(days), side.dir)
+    for _, r in ipairs(rows) do
+        local short = Kit.Source(r.key)
+        r.tip = (short ~= r.label and r.label .. ". " or "") .. "Exactly " .. D.Money(r.value) .. ". Click to see it in the Ledger."
+        r.label, r.text = short, D.Money(Kit.Rounded(r.value), { pad = true, color = false })
+    end
+    side.head.Put(side.title, total > 0 and Kit.Short(total) or nil)
+    if #rows == 0 then
+        -- the usual ones, in grey
+        local _, ever = Maths.Sources(char, nil, side.dir)
+        for n, key in ipairs(USUAL[side.dir]) do
+            rows[n] = { key = key, value = 0, label = Kit.Source(key), text = ever > 0 and "none" or "none yet" }
         end
     end
-    if came then
-        Window.Refresh("overview")
-        Window.Refresh("ledger")
-    end
-end, "ledger item names")
+    side.list:Set(rows)
+    return #rows
+end
 
-function Kit.Chars()
-    local out, named = {}, {}
-    for i, c in ipairs(Data.CharsOnMarket()) do
-        out[i] = { charKey = c.charKey, label = c.name, class = c.class, isMe = c.isMe }
-        named[c.name] = (named[c.name] or 0) + 1
+local function paintLeft(char, days, chars)
+    local w, h = Kit.Size(V.page)
+    local wide = w - 2 * EDGE - RIGHT_W - BETWEEN
+    local half = floor((wide - GAP) / 2)
+
+    local gold = char and Ledger.Money(char)
+    V.chartHead:SetWidth(wide)
+    V.chartHead.Put("Gold over time", char and nameOf(char, chars) .. (gold and " has " .. D.Money(gold, { pad = true }) or " wasn't seen yet") or nil)
+
+    local rows = BARS_USUAL
+    for i, side in ipairs(V.sides) do rows = max(rows, min(BARS, paintSources(side, char, days))) end
+    local headY = h - BOTTOM - rows * BAR_ROW - 6 - HEAD_H
+    for i, side in ipairs(V.sides) do
+        local x = EDGE + (i - 1) * (half + GAP)
+        side.head:SetWidth(half)
+        side.head:SetPoint("TOPLEFT", V.page, "TOPLEFT", x, -headY)
+        side.list:SetWidth(half)
+        side.list:SetPoint("TOPLEFT", V.page, "TOPLEFT", x, -headY - HEAD_H - 6)
     end
-    -- the same name on two realms: with the realm
-    for _, c in ipairs(out) do
-        if named[c.label] > 1 then c.label = c.charKey end
+
+    local points, known = {}, 0
+    for i, p in ipairs(Ledger.Series(char, Kit.Days(days))) do
+        points[i] = { p.x, p.gold }
+        if p.gold then known = known + 1 end
+    end
+    local first = tracking() and "Your gold, day by day. It starts today." or "Your gold, day by day, while gold tracking is on."
+    V.chart:SetSize(wide, headY - 14 - HEAD_Y - HEAD_H - 4)
+    V.chart:Set({ { points = points, role = "accent", label = "Gold" } }, { zero = known < 2, empty = first, note = known == 1 and first or false })
+end
+
+---------------------------------------------------------------------------
+-- What to do now
+---------------------------------------------------------------------------
+
+-- What the words at a row's right do: { text, tip, go = fn() -> ok, why } | nil when there is
+-- nothing to do from here.
+local function linkOf(r)
+    if r.key == "craft" then
+        return { text = "Show", tip = "Shows its materials and profit.",
+                 go = function() Window.Open("make", { recipeID = r.recipeID, char = r.charKey }) end }
+    elseif r.key == "deal" then
+        if D.AuctionOpen() and D.Has("buy") then
+            return { text = "Buy", tip = "Opens it on the auction house's Buy tab. You buy it there.",
+                     go = function() return D.OpenOnBuy(r.itemID) end }
+        end
+        return { text = "Prices", tip = "Shows its price history.",
+                 go = function() Window.Open("prices", { itemID = r.itemID }) end }
+    elseif r.key == "undercut" or r.key == "ending" and r.mine > 0 then
+        return D.AuctionOpen() and { text = "My auctions", tip = "Opens My auctions.",
+                 go = function() return D.ShowTab("auctions"), "The tab didn't open." end } or nil
+    elseif r.key == "expired" then
+        local tab = ns.RulesTab
+        return tab.Ready and tab.Ready() and { text = "Repost", tip = "Opens your expired auctions on the Rules tab.",
+                 go = function() return tab.ShowExpired(), "The tab didn't open." end } or nil
+    end
+end
+
+local function todoTip(b)
+    local r = b.row
+    if not r then return end
+    if not r.itemID then return Kit.Tip(b, r.title, r.tip or r.line, "ANCHOR_RIGHT") end
+    GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+    GameTooltip:SetItemByID(r.itemID)
+    Kit.AddLines({ " ", r.title })
+    Kit.AddLines(r.tip)
+    GameTooltip:Show()
+end
+
+-- An icon with two lines of text beside it.
+local function makeRow(parent, icon, size)
+    local b = CreateFrame("Button", nil, parent)
+    D.ItemIcon(b, icon)
+    b.edge:SetPoint("LEFT", b, "LEFT", 0, 0)
+    b.textX = icon + 12
+    b.title = newText(b, size)
+    b.line = newText(b, "small")
+    -- stop: what the texts end at, or nil for the row's right edge
+    function b.Lay(stop)
+        local _, high = b.title:GetFont()
+        local _, low = b.line:GetFont()
+        local apart = floor((high + low) / 4 + 2.5)
+        for fs, y in pairs({ [b.title] = apart, [b.line] = -apart }) do
+            fs:ClearAllPoints()
+            fs:SetPoint("LEFT", b, "LEFT", b.textX, y)
+            if stop then
+                fs:SetPoint("RIGHT", stop, "LEFT", -8, y)
+            else
+                fs:SetPoint("RIGHT", b, "RIGHT", 0, y)
+            end
+        end
+    end
+    return b
+end
+
+local function makeTodo(parent)
+    local b = makeRow(parent, TODO_ICON, "body")
+    b:SetScript("OnEnter", guard(todoTip, "row tooltip"))
+    b:SetScript("OnLeave", guard(Kit.HideTip, "row tooltip"))
+    b:SetScript("OnHide", guard(Kit.HideTip, "row tooltip"))
+    b.go = Kit.Link(b, "", function()
+        if not b.link then return end
+        local ok, why = b.link.go()
+        if ok == false and why then
+            b.line:SetText(why)
+            ink(b.line, "WARN")
+        end
+    end, function() return b.link and b.link.tip end, "overview row link")
+    b.go:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+    return b
+end
+
+local function fillTodo(b, r)
+    b.row, b.link = r, linkOf(r)
+    D.SetItemIcon(b, r.icon or PLAIN[r.key], r.quality)
+    b.title:SetText(r.title)
+    b.line:SetText(r.line)
+    ink(b.title, "VALUE")
+    ink(b.line, "LABEL")
+    b.go:SetShown(b.link ~= nil)
+    if b.link then b.go.Put(b.link.text) end
+    b.Lay(b.link and b.go or nil)
+    -- an open tooltip follows what is under the mouse
+    if GameTooltip:IsShown() and GameTooltip:IsOwned(b) then todoTip(b) end
+end
+
+-- One line with one or two kinds that have nothing to do right now.
+local function makeQuiet(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f.cells = {}
+    for i = 1, 2 do
+        local c = CreateFrame("Frame", nil, f)
+        c:SetPoint("TOPLEFT", f, "TOPLEFT", (i - 1) * QUIET_X, 0)
+        c:SetHeight(QUIET_H)
+        c:EnableMouse(true)
+        c.tick = API.Icon(c, "ui-check.png", 9, API.Colors().OFF)
+        c.tick:SetPoint("LEFT", c, "LEFT", 2, 0)
+        c.dash = c:CreateTexture(nil, "ARTWORK")
+        c.dash:SetSize(7, 1.5)
+        c.dash:SetPoint("LEFT", c, "LEFT", 3, 0)
+        c.text = newText(c, "small")
+        c.text:SetPoint("LEFT", c, "LEFT", MARK_W, 0)
+        c.text:SetPoint("RIGHT", c, "RIGHT", 0, 0)
+        Kit.AddTip(c, function() return c.row and c.row.tip and c.row.short end, function() return c.row and c.row.tip end,
+            "overview small line")
+        f.cells[i] = c
+    end
+    return f
+end
+
+local function fillQuiet(f, pair, wide)
+    local off = API.Colors().OFF
+    for i, c in ipairs(f.cells) do
+        local r = pair[i]
+        c.row = r
+        c:SetShown(r ~= nil)
+        if r then
+            c:SetWidth((#pair == 2 and i == 1 and QUIET_X or wide - (i - 1) * QUIET_X) - 2)
+            c.text:SetText(r.short)
+            ink(c.text, "OFF")
+            c.tick:SetShown(r.state == "none")
+            c.tick:SetVertexColor(off[1], off[2], off[3])
+            c.dash:SetShown(r.state ~= "none")
+            c.dash:SetColorTexture(off[1], off[2], off[3], 1)
+        end
+    end
+end
+
+-- Two beside each other where both fit, else each on its own line.
+local function pairUp(list, wide)
+    local out, i = {}, 1
+    local function fits(r, room) return r and Kit.Wide(r.short) <= room - MARK_W end
+    while list[i] do
+        if fits(list[i], QUIET_X - 2) and fits(list[i + 1], wide - QUIET_X - 2) then
+            out[#out + 1] = { list[i], list[i + 1] }
+            i = i + 2
+        else
+            out[#out + 1] = { list[i] }
+            i = i + 1
+        end
     end
     return out
 end
 
-function Kit.Known(charKey, chars)
-    for _, c in ipairs(chars) do
-        if c.charKey == charKey then return charKey end
+---------------------------------------------------------------------------
+-- Recent activity
+---------------------------------------------------------------------------
+
+local function makeRecent(parent)
+    local b = makeRow(parent, RECENT_ICON, "small")
+    b.lit = b:CreateTexture(nil, "BACKGROUND")
+    b.lit:SetAllPoints(b)
+    b.lit:Hide()
+    b.value = newText(b, "small", "RIGHT")
+    b.value:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+    local function tip(self) Kit.EntryTip(self, self.entry, "Click to see entries like it in the Ledger.") end
+    b.Tip = tip
+    b:SetScript("OnEnter", guard(function(self)
+        if not self.entry then return end
+        self.lit:Show()
+        tip(self)
+    end, "entry tooltip"))
+    local function leave(self)
+        self.lit:Hide()
+        Kit.HideTip(self)
     end
-    return nil
+    b:SetScript("OnLeave", guard(leave, "entry tooltip"))
+    b:SetScript("OnHide", guard(leave, "entry tooltip"))
+    b:SetScript("OnClick", guard(function(self)
+        local e = self.entry
+        if not e then return end
+        -- an entry older than the range would not be in the list
+        local days = Kit.SharedDays()
+        local inside = days == 0 or Data.Day() - Data.Day(e.t) < days
+        ledger({ source = e.source, view = "all", days = inside and days or 0 })
+    end, "entry"))
+    return b
 end
 
--- Why there is only one to pick, or nil.
-function Kit.OnlyOne(chars)
-    return #chars < 2 and "Your other characters show up here once you've logged in on each of them with Coffers on." or nil
+-- who: the entry's character by name, when it could be any of several
+local function fillRecent(b, e, named)
+    local tan = API.Colors().LABEL
+    b.entry = e
+    b.lit:SetColorTexture(tan[1], tan[2], tan[3], 0.10)
+    local what, source = Kit.What(e), Kit.Source(e.source)
+    local sub = Maths.Ago(e.t)
+    local who = named and Data.db and Data.db.chars[e.charKey]
+    if type(who) == "table" and who.name then sub = who.name .. SEP .. sub end
+    if what then sub = source .. SEP .. sub end
+    local icon = e.itemID and C_Item.GetItemIconByID(e.itemID)
+    if ns.IsSecret(icon) then icon = nil end
+    D.SetItemIcon(b, icon or PLAIN.entry)
+    b.title:SetText(what or source)
+    b.line:SetText(sub)
+    b.value:SetText(D.Money(e.copper, { sign = true, pad = true, color = false }))
+    ink(b.title, "VALUE")
+    ink(b.line, "LABEL")
+    ink(b.value, e.copper < 0 and "BAD" or "GOOD")
+    b.Lay(b.value)
+    if GameTooltip:IsShown() and GameTooltip:IsOwned(b) then b.Tip(b) end
 end
 
-function Kit.CharMenu(owner, chars, current, onPick)
-    local keys, words = { "" }, { [""] = "All characters" }
-    for _, c in ipairs(chars) do
-        keys[#keys + 1] = c.charKey
-        words[c.charKey] = c.label .. (c.isMe and " (you)" or "")
+local function makeExample(parent)
+    local b = CreateFrame("Frame", nil, parent)
+    b.box = b:CreateTexture(nil, "ARTWORK")
+    b.box:SetSize(RECENT_ICON + 2, RECENT_ICON + 2)
+    b.box:SetPoint("LEFT", b, "LEFT", 0, 0)
+    b.box:SetColorTexture(1, 1, 1, 0.05)
+    b.title = newText(b, "small")
+    b.title:SetPoint("LEFT", b, "LEFT", RECENT_ICON + 12, 0)
+    b.value = newText(b, "small", "RIGHT")
+    b.value:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+    return b
+end
+
+local function fillExample(b, source)
+    b.title:SetText(Kit.Source(source))
+    b.value:SetText("none yet")
+    ink(b.title, "OFF")
+    ink(b.value, "OFF")
+end
+
+-- A sentence, with words to click behind it when that helps.
+local function makeNote(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f.text = newText(f, "small")
+    f.text:SetPoint("LEFT", f, "LEFT", 0, 0)
+    f.go = Kit.Link(f, "Turn it on", function() ns.SetOpt("ledger.on", true) end,
+        "Every gold change is then recorded again, with where it came from.", "overview tracking link")
+    f.go:SetPoint("LEFT", f.text, "RIGHT", 8, 0)
+    return f
+end
+
+local function fillNote(f, note)
+    f.text:SetText(note.text)
+    ink(f.text, note.off and "WARN" or "LABEL")
+    f.go:SetShown(note.off == true)
+end
+
+---------------------------------------------------------------------------
+-- The right side: what is on it, and where
+---------------------------------------------------------------------------
+
+local function notes(char, empty)
+    local out = {}
+    if not tracking() then out[1] = { text = "Gold tracking is off.", off = true } end
+    if empty and Ledger.ArchiveInfo(char).archived > 0 then
+        out[#out + 1] = { text = "These entries are archived. You can load them in the Ledger." }
+    elseif empty and tracking() then
+        out[#out + 1] = { text = "Loot, sell or buy something and it shows here." }
     end
-    API.Menu(owner, keys, words, current or "", ns.Guard(function(key)
-        onPick(key ~= "" and key or nil)
-    end, "character menu"), 170)
+    return out
 end
 
-local function addLines(lines)
-    local c = API.Colors()
-    local a, v = c.TEXT, c.VALUE
-    if type(lines) == "string" then lines = { lines } end
-    for _, line in ipairs(lines or {}) do
-        if type(line) == "table" then
-            GameTooltip:AddDoubleLine(line[1], line[2], a[1], a[2], a[3], v[1], v[2], v[3])
-        else
-            GameTooltip:AddLine(D.TipLine(line), a[1], a[2], a[3], true)
+layRight = function()
+    local s, char, chars = V.right, Kit.SharedChar(), Kit.Chars()
+    local _, h = Kit.Size(V.page)
+    local room = h - HEAD_Y - BOTTOM
+
+    local full, quiet = Todo.Steps(), {}
+    for _, r in ipairs(Todo.List()) do
+        local list = r.state == "ok" and full or quiet
+        list[#list + 1] = r
+    end
+    quiet = pairUp(quiet, RIGHT_W)
+    local list = Ledger.Recent(char, RECENT_MOST)
+    local said = notes(char, #list == 0)
+    local examples = #list == 0 and Ledger.ArchiveInfo(char).archived == 0
+
+    -- Recent activity gets the room that is left.
+    local rowH = TODO_H
+    local around = HEAD_H + 4 + (#quiet > 0 and 4 or 0) + #quiet * QUIET_H + 12 + HEAD_H + 4 + #said * NOTE_H
+    if around + #full * rowH + RECENT_LEAST * RECENT_H > room then rowH = TODO_LEAST end
+    local fits = floor((room - around - #full * rowH) / RECENT_H)
+    local n = min(examples and #EXAMPLES or #list, max(RECENT_LEAST, min(RECENT_MOST, fits)))
+
+    -- What D.Stack keeps free at its right lies outside the column, so the rows end where the
+    -- numbers above do. Only with a scroll bar they make room for it.
+    local long = around + #full * rowH + n * RECENT_H > room
+    V.rightHost:SetWidth(RIGHT_W + (long and 0 or D.EDGE_ROOM))
+
+    -- The same rows as before are written again where they are.
+    local _, size = V.tiles[1].caption:GetFont()
+    local plan = { size, rowH, n, #said, examples and "examples" or "entries", long and "long" or "" }
+    for _, r in ipairs(full) do plan[#plan + 1] = r.key end
+    for _, pair in ipairs(quiet) do plan[#plan + 1] = "/" .. pair[1].key .. (pair[2] and "+" .. pair[2].key or "") end
+    plan = table.concat(plan, " ")
+    if plan ~= V.plan then
+        V.plan = plan
+        V.full, V.quiet, V.said, V.recent = {}, {}, {}, {}
+        local at = s:Scrolled()
+        s:Begin()
+        V.todoHead = s:Piece("head", Kit.Section, HEAD_H, 0, "todo")
+        s:Gap(4)
+        for i, r in ipairs(full) do V.full[i] = s:Piece("todo", makeTodo, rowH, 0, r.key) end
+        if #quiet > 0 then s:Gap(4) end
+        for i in ipairs(quiet) do V.quiet[i] = s:Piece("quiet", makeQuiet, QUIET_H, 0) end
+        V.recentHead = s:Piece("head", Kit.Section, HEAD_H, 12, "recent")
+        s:Gap(4)
+        for i in ipairs(said) do V.said[i] = s:Piece("note", makeNote, NOTE_H, 0) end
+        for i = 1, n do
+            V.recent[i] = s:Piece(examples and "example" or "entry", examples and makeExample or makeRecent, RECENT_H, 0)
+        end
+        s:End()
+        s:ScrollTo(at)
+        V.todoHead.Put("What to do now", nil, { link = { "Choose what shows", function() openChoose() end } })
+        V.recentHead.Put("Recent activity", nil, { link = { "Open the ledger", function() ledger() end } })
+    end
+    for i, r in ipairs(full) do fillTodo(V.full[i], r) end
+    for i, pair in ipairs(quiet) do fillQuiet(V.quiet[i], pair, RIGHT_W) end
+    for i, note in ipairs(said) do fillNote(V.said[i], note) end
+    for i = 1, n do
+        if examples then fillExample(V.recent[i], EXAMPLES[i]) else fillRecent(V.recent[i], list[i], not char and #chars > 1) end
+    end
+end
+
+local function rightChanged()
+    if V.right and V.page:IsVisible() then layRight() end
+end
+ns.Listen("TodoChanged", rightChanged, "overview what to do now")
+
+-- The links follow the auction house. A frame later: by then it and its window both know
+-- whether they're open.
+for _, signal in ipairs({ "Opened", "Closed", "WindowOpened", "WindowClosed" }) do
+    D.OnAuction(signal, function()
+        ns.Debounce("overview auction house", 0, rightChanged, "overview auction house")
+    end, "overview auction house")
+end
+
+---------------------------------------------------------------------------
+-- The box "Choose what shows"
+---------------------------------------------------------------------------
+
+local BOX_W, SWITCH_ROW = 420, 33
+local NUMBER_W, UNIT_W, UNIT_RIGHT = 40, 84, 48   -- UNIT_RIGHT: from the row's end to the unit's
+local KINDS = {
+    undercut = "Undercut auctions", expired = "Expired auctions to repost", ending = "Auctions ending soon",
+    ended = "Ended auctions to collect", mail = "Mail waiting", scan = "Old prices", craft = "Best thing to craft",
+    deal = "Best deal to buy",
+}
+local box                             -- made on first use
+
+local function paintSwitches(f)
+    -- Large text needs a wider box.
+    local most = 0
+    for _, row in ipairs(f.rows) do
+        row.sw.SetOn(Todo.On(row.key))
+        ink(row.name, "TEXT")
+        if row.word then
+            ink(row.word, "LABEL")
+            most = max(most, row.name:GetUnboundedStringWidth() + row.word:GetUnboundedStringWidth())
+        end
+        if row.unit then ink(row.unit, "LABEL") end
+        if row.number and not row.number:HasFocus() then row.number:SetText(tostring((row.get()))) end
+    end
+    f:SetWidth(max(BOX_W, ceil(most) + 40 + UNIT_RIGHT + UNIT_W + NUMBER_W + 36))
+    f.age.Paint()
+end
+
+-- A number that counts while it is typed. What isn't one goes back to the last that counted.
+local function numberFor(f, row, word, get, set, tip)
+    local edit = f.Input({ numeric = true, maxLetters = 2, onChange = guard(function(text, byPlayer)
+        local n = byPlayer and tonumber(text)
+        if n and n >= 1 then set(n) end
+    end, "number") })
+    row.number, row.get = edit, get
+    edit:SetSize(NUMBER_W, 26)
+    edit:SetPoint("RIGHT", row, "RIGHT", -(UNIT_RIGHT + UNIT_W + 8), 0)
+    edit:SetFrameLevel(row:GetFrameLevel() + 2)
+    ns.HookScript(edit, "OnEditFocusLost", function() edit:SetText(tostring((get()))) end, "overview number")
+    Kit.AddTip(edit, tip, nil, "overview number")
+    row.word = newText(row, "small", "RIGHT")
+    row.word:SetPoint("RIGHT", edit, "LEFT", -8, 0)
+    row.word:SetText(word)
+end
+
+local function makeSwitches(window)
+    local f = Kit.Box(window, { w = BOX_W, h = 64 + #Todo.KINDS * SWITCH_ROW, title = "Choose what shows", where = "overview choose box",
+                                onEnter = function(edit) edit:ClearFocus() end })
+    f.rows = {}
+    for i, key in ipairs(Todo.KINDS) do
+        local row = CreateFrame("Button", nil, f.body)
+        f.rows[i], row.key = row, key
+        row:SetHeight(SWITCH_ROW)
+        row:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, -(i - 1) * SWITCH_ROW)
+        row:SetPoint("RIGHT", f.body, "RIGHT", 0, 0)
+        if i > 1 then
+            local line = API.Rule(row)
+            line:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+            line:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, 0)
+        end
+        row.name = newText(row, "small")
+        row.name:SetPoint("LEFT", row, "LEFT", 0, 0)
+        row.name:SetText(KINDS[key])
+        row.sw = API.Switch(row)
+        row.sw:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+        row.sw:SetScript("OnClick", guard(function()
+            Todo.SetOn(key, not Todo.On(key))
+            row.sw.SetOn(Todo.On(key))
+        end, "switch"))
+        -- the whole row works as its switch
+        row:SetScript("OnClick", guard(function() row.sw:Click() end, "switch"))
+        if key == "ending" then
+            numberFor(f, row, "within", Todo.Hours, Todo.SetHours, "From 1 to 24 hours")
+            row.unit = newText(row, "small")
+            row.unit:SetPoint("LEFT", row, "RIGHT", -(UNIT_RIGHT + UNIT_W), 0)
+            row.unit:SetText("hours")
+        elseif key == "scan" then
+            numberFor(f, row, "after", Todo.Age, function(n) Todo.SetAge(n) end, "From 1 to 99")
+            f.age = Kit.Pick(row, {
+                w = UNIT_W, where = "overview old prices",
+                items = function() return { { key = "hours", text = "Hours" }, { key = "days", text = "Days" } } end,
+                current = function() return (select(2, Todo.Age())) end,
+                onPick = function(unit) Todo.SetAge(nil, unit) end,
+            })
+            f.age:SetPoint("RIGHT", row, "RIGHT", -UNIT_RIGHT, 0)
         end
     end
+    f.OnPaint = paintSwitches
+    return f
 end
 
-function Kit.Tip(owner, title, lines, anchor)
-    local c = API.Colors().TITLE
-    GameTooltip:SetOwner(owner, anchor or "ANCHOR_TOP")
-    GameTooltip:SetText(title, c[1], c[2], c[3], 1, true)
-    addLines(lines)
-    GameTooltip:Show()
-end
-
-function Kit.HideTip(owner)
-    if GameTooltip:IsOwned(owner) then GameTooltip:Hide() end
-end
-
-local WHY = { notSeen = "Gold that came or went while Coffers wasn't watching." }
-
-function Kit.EntryTip(owner, e, last, anchor)
-    local who = Data.db and Data.db.chars[e.charKey]
-    local lines = {
-        { Ledger.SourceLabel(e.source), D.Money(e.copper, { sign = true }) },
-        { type(who) == "table" and who.name or tostring(e.charKey or "?"), Maths.When(e.t) },
-    }
-    lines[#lines + 1] = WHY[e.source]
-    lines[#lines + 1] = last
-    if not e.itemID then
-        return Kit.Tip(owner, Kit.What(e) or Ledger.SourceLabel(e.source), lines, anchor or "ANCHOR_RIGHT")
-    end
-    GameTooltip:SetOwner(owner, anchor or "ANCHOR_RIGHT")
-    GameTooltip:SetItemByID(e.itemID)
-    addLines(lines)
-    GameTooltip:Show()
-end
-
-function Kit.Chip(parent, text, onClick, tip, where)
-    local chip = API.Chip(parent, text)
-    chip.tip = tip
-    chip.FitWidth()
-    chip:SetScript("OnClick", ns.Guard(onClick, where))
-    ns.HookScript(chip, "OnEnter", function(self)
-        if self.tip then Kit.Tip(self, self.tipTitle or self.text:GetText(), self.tip) end
-    end, "chip tooltip")
-    ns.HookScript(chip, "OnLeave", Kit.HideTip, "chip tooltip")
-    return chip
-end
-
-function Kit.Fit(chip, text, most)
-    chip.text:SetWidth(0)
-    chip.text:SetWordWrap(false)
-    chip.text:SetText(text)
-    chip.FitWidth()
-    if chip:GetWidth() > most then
-        chip:SetWidth(most)
-        chip.text:SetWidth(math.max(10, most - 16))
-    end
-end
-
-function Kit.Row(page, chips, x)
-    local first = true
-    for _, chip in ipairs(chips) do
-        if chip:IsShown() then
-            x = x + (first and 0 or 6 + (chip.before or 0))
-            chip:ClearAllPoints()
-            chip:SetPoint("TOPLEFT", page, "TOPLEFT", x, -CHIPS_Y)
-            x = x + chip:GetWidth()
-            first = false
-        end
-    end
-    return x
-end
-
-function Kit.Size(page)
-    local w, h = page:GetSize()
-    return w and w > 0 and w or 960, h and h > 0 and h or 585
+openChoose = function()
+    box = box or makeSwitches(V.page.win)
+    box.Open(V.page.win)
 end
 
 ---------------------------------------------------------------------------
 -- The page
 ---------------------------------------------------------------------------
 
-local TILES_Y = 94
-local TOP = 144                -- where the two columns begin
-local GOAL_Y = 142             -- the savings goal, when there is one; the columns then begin under it
-local RIGHT_W = 388
-local GAP = 20                 -- between the columns, and between the two bar lists
-local BARS, BAR_ROW = 7, 24    -- most rows of a bar list, and one's height
-local AROUND_CHART = 236       -- the headings and bar lists under the chart
-local CHART_MIN = 130
-local MOVE_H, LINE_H = 38, 32
-local RECENT, RECENT_GOAL = 6, 5   -- newest entries, and with a savings goal on the page
-local COIN = "Interface\\Icons\\inv_misc_coin_01"
-local COINS = "Interface\\Icons\\inv_misc_coin_02"
-local NOTE = "Interface\\Icons\\INV_Misc_Note_02"
-
-local state = { char = nil, days = 14 }   -- this session's choice; char nil: all
-local V = {}                              -- the page's pieces
-local paint
-
-local function guard(fn, where) return ns.Guard(fn, "overview " .. where) end
-
--- What the Ledger page opens with from here: this character and range.
-local function ledger(more)
-    local arg = { char = state.char, days = state.days }
-    for k, v in pairs(more or {}) do arg[k] = v end
-    Window.Open("ledger", arg)
-end
-
----------------------------------------------------------------------------
--- Chips
----------------------------------------------------------------------------
-
-local function pick(charKey)
-    state.char = charKey
-    paint()
-end
-
--- One chip a character while they fit on the row, else one with a menu.
-local function paintChips(chars)
-    local left = Kit.Size(V.page) - 2 * EDGE
-    for _, chip in ipairs(V.ranges) do
-        chip.FitWidth()   -- the player's text size may have changed
-        chip.SetOn(chip.days == state.days)
-        left = left - chip:GetWidth() - 6
-    end
-    local row = {}
-    local function charChip(i)
-        local chip = V.chars[i]
-        if not chip then
-            chip = Kit.Chip(V.page, "", function(self) pick(self.charKey) end, nil, "overview character")
-            V.chars[i] = chip
-        end
-        chip:Show()
-        row[#row + 1] = chip
-        return chip
-    end
-    local wide = 0
-    if #chars > 0 then
-        local all = charChip(1)
-        all.charKey = nil
-        all.tip = Kit.OnlyOne(chars)
-        Kit.Fit(all, "All characters", 200)
-        wide = all:GetWidth()
-        for i, c in ipairs(chars) do
-            local chip = charChip(i + 1)
-            chip.charKey = c.charKey
-            Kit.Fit(chip, c.label, 400)
-            wide = wide + chip:GetWidth() + 6
-        end
-    end
-    local fits = wide + 12 <= left
-    if not fits then row = {} end
-    for i, chip in ipairs(V.chars) do
-        chip:SetShown(fits and #chars > 0 and i <= #chars + 1)
-        chip.SetOn(chip.charKey == state.char)
-    end
-    V.menu:SetShown(not fits)
-    if not fits then
-        local label = "All characters"
-        for _, c in ipairs(chars) do
-            if c.charKey == state.char then label = c.label end
-        end
-        V.menu.list = chars
-        Kit.Fit(V.menu, "Character: " .. label, math.max(60, left - 12))
-        V.menu.SetOn(state.char ~= nil)
-        V.menu.tipTitle = label
-        row[1] = V.menu
-    end
-    for i, chip in ipairs(V.ranges) do
-        chip.before = i == 1 and #row > 0 and 12 or nil
-        row[#row + 1] = chip
-    end
-    Kit.Row(V.page, row, EDGE)
-end
-
----------------------------------------------------------------------------
--- The four numbers
----------------------------------------------------------------------------
-
-local function netColor(net)
-    return net ~= 0 and API.Colors()[net > 0 and "GOOD" or "BAD"] or nil
-end
-
-local function goldTip(chars)
-    if state.char or #chars < 2 then return { "What this character carries, as last seen." } end
-    local lines = { "What each character carries, as last seen." }
-    for i, c in ipairs(chars) do
-        if i > 12 then
-            lines[#lines + 1] = "and " .. (#chars - 12) .. " more"
-            break
-        end
-        local gold = Ledger.Money(c.charKey)
-        lines[#lines + 1] = { c.label, gold and D.Money(gold) or "not seen yet" }
-    end
-    return lines
-end
-
-local function inOut(t, first)
-    return { first, { "Earned", D.Money(t.inn) }, { "Spent", D.Money(t.out) } }
-end
-
-local function paintTiles(chars)
-    if not V.tiles[1] then return end
-    local char = state.char
-    local function set(i, value, caption, color, tip)
-        local t = V.tiles[i]
-        t.Set(value, caption, color)
-        t.title, t.tip = caption, tip
-    end
-    set(1, D.Money(Ledger.TotalMoney(char)), "Gold on hand", nil, goldTip(chars))
-
-    local today = Ledger.Totals(char, 1)
-    set(2, D.Money(today.net, { sign = true, color = false }), "Today", netColor(today.net), inOut(today, "Since midnight."))
-
-    local month = Ledger.Totals(char, 30)
-    local each, days = Maths.Average(char, 30)
-    local tip = inOut(month, "What came in, less what went out.")
-    tip[#tip + 1] = { "Average per day" .. (days < 30 and " (" .. days .. (days == 1 and " day" or " days") .. " so far)" or ""),
-                      D.Money(each, { sign = true }) }
-    set(3, D.Money(month.net, { sign = true, color = false }), "Last 30 days", netColor(month.net), tip)
-
-    set(4, D.Money(Ledger.OnMarket(char)), "On the market", nil,
-        { "The total asking price of your active auctions, before the auction house cut." })
-end
-
----------------------------------------------------------------------------
--- The savings goal
----------------------------------------------------------------------------
-
--- Its line, or the link to set one. The two columns begin under it.
-local function paintGoal()
-    local p = Goal.Progress()
-    V.goal:SetShown(p ~= nil)
-    V.setGoal:SetShown(p == nil)
-    if p then V.goal.Paint(p) else V.setGoal.SetLabel("Set a savings goal") end
-    local top = p and GOAL_Y + V.goal.HEIGHT + 10 or TOP
-    if V.top == top then return end
-    V.top = top
-    V.rightSide:SetPoint("TOPRIGHT", V.page, "TOPRIGHT", -EDGE, -top)
-    V.leftSide:SetPoint("TOPLEFT", V.page, "TOPLEFT", EDGE, -top)
-end
-
----------------------------------------------------------------------------
--- Best moves
----------------------------------------------------------------------------
-
-local MOVES = { "craft", "deal", "undercut", "mail" }
-local PLAIN = { craft = COIN, deal = COIN, undercut = COINS, mail = NOTE }   -- without an item
-
--- The button of a move that is there: { text, tip, go = fn() -> ok, why, off = why | nil }
-local function moveButton(key, m)
-    if key == "craft" then
-        return { text = "What to make", tip = "Shows its materials and profit.",
-                 go = function() Window.Open("make", { recipeID = m.recipeID, char = m.charKey }) end }
-    elseif key == "deal" then
-        if D.AuctionOpen() and D.Has("buy") then
-            return { text = "Find it", tip = "Opens it on the auction house's Buy tab. You buy it there.",
-                     go = function() return D.OpenOnBuy(m.itemID) end }
-        end
-        return { text = "Prices", tip = "Shows its price history."
-                     .. (D.AtAuction() and "" or " At the auction house this button finds it there."),
-                 go = function() Window.Open("prices", { itemID = m.itemID }) end }
-    elseif key == "undercut" then
-        local off = not D.AuctionOpen() and (D.AtAuction() and "DaylightUI's auction house is off."
-            or "Open the auction house first.") or nil
-        return { text = "My auctions", tip = "Opens My auctions, where you can cancel and repost them.", off = off,
-                 go = function() return D.ShowTab("auctions"), "The tab didn't open." end }
-    end
-end
-
--- The line under a move with shorter money, to fit beside the button. The tooltip has it whole.
-local function moveLine(key, m)
-    if m.state ~= "ok" or not m.perDay then return m.line end
-    local often = SEP .. "~" .. m.perDay .. " a day"
-    if key == "craft" and m.profit then
-        local who = not m.isMe and Data.db and Data.db.chars[m.charKey]
-        return Kit.Short(m.profit) .. " profit each" .. often
-            .. (type(who) == "table" and who.name and SEP .. "on " .. who.name or "")
-    elseif key == "deal" and m.low and m.usual then
-        return Kit.Short(m.low) .. " each" .. SEP .. "usual " .. Kit.Short(m.usual) .. often
-    end
-    return m.line
-end
-
-local function moveTip(b)
-    local m = b.move
-    if not m then return end
-    if m.state ~= "ok" or not m.itemID then return Kit.Tip(b, m.title, m.line, "ANCHOR_RIGHT") end
-    GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
-    GameTooltip:SetItemByID(m.itemID)
-    local lines = { " ", m.title }
-    if m.perDay and (m.profit or m.low and m.usual) then
-        if m.profit then
-            lines[3] = { "Profit each", D.Money(m.profit) }
-        else
-            lines[3], lines[4] = { "Lowest price", D.Money(m.low) }, { "Usual price", D.Money(m.usual) }
-        end
-        lines[#lines + 1] = { "Sells", "~" .. m.perDay .. " a day" }
-        local who = m.charKey and not m.isMe and Data.db and Data.db.chars[m.charKey]
-        if type(who) == "table" and who.name then lines[#lines + 1] = { "Made by", who.name } end
-    else
-        lines[3] = m.line
-    end
-    addLines(lines)
-    GameTooltip:Show()
-end
-
-local function buttonTip(b)
-    if b.spec then Kit.Tip(b.go, b.spec.text, { b.spec.tip, b.spec.off }) end
-end
-
-local function makeMove(parent)
-    local b = CreateFrame("Frame", nil, parent)
-    b:EnableMouse(true)
-    b:SetScript("OnEnter", guard(moveTip, "move tooltip"))
-    b:SetScript("OnLeave", guard(Kit.HideTip, "move tooltip"))
-    D.ItemIcon(b, 28)
-    b.edge:SetPoint("LEFT", b, "LEFT", 4, 0)
-    b.title = newText(b, "body")
-    b.line = newText(b, "small")
-    b.go = API.Button(b, "", 24)
-    b.go:SetPoint("RIGHT", b, "RIGHT", 0, 0)
-    b.go:SetMotionScriptsWhileDisabled(true)   -- its tooltip says why it is off
-    b.go:SetScript("OnClick", guard(function()
-        local spec = b.spec
-        if not spec or spec.off then return end
-        local ok, why = spec.go()
-        if ok == false and why then
-            b.line:SetText(why)
-            ink(b.line, "WARN")
-        end
-    end, "move button"))
-    ns.HookScript(b.go, "OnEnter", function() buttonTip(b) end, "overview move button")
-    ns.HookScript(b.go, "OnLeave", Kit.HideTip, "overview move button")
-    return b
-end
-
-local function paintMoves()
-    if not V.moves then return end
-    local moves = Maths.Moves()
-    for i, key in ipairs(MOVES) do
-        local b, m = V.moves[i], moves[key]
-        local on = m.state == "ok"
-        b.move, b.spec = m, on and moveButton(key, m) or nil
-        D.SetItemIcon(b, on and m.icon or PLAIN[key], on and m.quality or nil)
-        b.icon:SetAlpha(on and 1 or 0.4)
-        b.title:SetText(m.title)
-        b.line:SetText(moveLine(key, m))
-        ink(b.title, on and "VALUE" or "LABEL")
-        ink(b.line, on and "LABEL" or "OFF")
-        b.go:SetShown(b.spec ~= nil)
-        if b.spec then
-            b.go.text:SetText(b.spec.text)
-            b.go.FitWidth(80)
-            b.go.SetOff(b.spec.off ~= nil)
-        end
-        for fs, y in pairs({ [b.title] = 8, [b.line] = -8 }) do
-            fs:ClearAllPoints()
-            fs:SetPoint("LEFT", b, "LEFT", 44, y)
-            if b.spec then
-                fs:SetPoint("RIGHT", b.go, "LEFT", -8, y)
-            else
-                fs:SetPoint("RIGHT", b, "RIGHT", 0, y)
-            end
-        end
-        -- An open tooltip follows what is under the mouse.
-        if GameTooltip:IsShown() and GameTooltip:IsOwned(b) then
-            moveTip(b)
-        elseif GameTooltip:IsShown() and GameTooltip:IsOwned(b.go) then
-            if b.spec then buttonTip(b) else GameTooltip:Hide() end
-        end
-    end
-end
-
-local movesChanged = guard(function()
-    if V.page and V.page:IsVisible() then paintMoves() end
-end, "best moves")
-ns.Listen("MovesChanged", movesChanged, "overview best moves")
-
--- A frame later: by then the auction house and its window both know they're open or shut.
-for _, signal in ipairs({ "Opened", "Closed", "WindowOpened", "WindowClosed" }) do
-    D.OnAuction(signal, function()
-        ns.Debounce("overview auction house", 0, movesChanged, "overview best moves")
-    end, "overview auction house")
-end
-
----------------------------------------------------------------------------
--- The two columns
----------------------------------------------------------------------------
-
--- A list of bars, set in on the side of the other column.
-local function makeBars(role, dir, left, right, empty)
-    return function(parent)
-        local b = CreateFrame("Frame", nil, parent)
-        b.list = Charts.HBars(b, { role = role, row = BAR_ROW, max = BARS, empty = empty,
-            onClick = guard(function(row) ledger({ source = row.key, view = "all" }) end, dir .. " bar") })
-        b.list:SetPoint("TOPLEFT", b, "TOPLEFT", left, 0)
-        b.list:SetPoint("TOPRIGHT", b, "TOPRIGHT", -right, 0)
-        return b
-    end
-end
-local makeIn = makeBars("GOOD", "earned", 0, GAP / 2, "Nothing earned in this range yet.")
-local makeOut = makeBars("BAD", "spent", GAP / 2, 0, "Nothing spent in this range yet.")
-
-local function barRows(dir, days)
-    local rows, total = Maths.Sources(state.char, days, dir)
-    for _, r in ipairs(rows) do
-        local short = Kit.Source(r.key)
-        r.tip = (short ~= r.label and r.label .. ". " or "") .. "Exactly " .. D.Money(r.value) .. ". Click to see it in the ledger."
-        r.label, r.text = short, Kit.Short(r.value)
-    end
-    return rows, total
-end
-
-local function paintLeft()
-    local s, days = V.left, Kit.Days(state.days)
-    local at = s:Scrolled()
-    local net = Ledger.Totals(state.char, days).net
-    s:Begin()
-    s:Section("Gold over time", { value = Kit.Range(state.days) .. SEP .. "net " .. D.Money(net, { sign = true }) })
-    local _, high = Kit.Size(V.page)
-    local chart = s:Piece("chart", function(parent)
-        return Charts.Line(parent, { legend = false, empty = "Your gold over time shows here after a day or two of play." })
-    end, math.max(CHART_MIN, math.floor(high - V.top - 12 - AROUND_CHART)))
-    local points = {}
-    for i, p in ipairs(Ledger.Series(state.char, days)) do points[i] = { p.x, p.gold } end
-    chart:Set({ { points = points, role = "accent", label = "Gold" } })
-
-    for i, side in ipairs({ { "in", "Where it came from", makeIn }, { "out", "Spent on", makeOut } }) do
-        local rows, total = barRows(side[1], days)
-        s:Column(i)
-        s:Section(side[2], { value = Kit.Short(total) })
-        local h = math.max(1, math.min(BARS, #rows)) * BAR_ROW
-        local b = s:Piece(side[1], side[3], h)
-        b.list:Set(rows)
-        s:Gap(math.max(0, b.list:Height() - h))   -- the empty text on two lines
-    end
-    s:End()
-    s:ScrollTo(at)
-end
-
-local function recentLine(s, e, several)
-    local colors = API.Colors()
-    local what, source = Kit.What(e), Kit.Source(e.source)
-    local who = several and Data.db and Data.db.chars[e.charKey]
-    local sub = Maths.Ago(e.t)
-    if type(who) == "table" and who.name then sub = who.name .. SEP .. sub end
-    if what then sub = source .. SEP .. sub end
-    local icon = e.itemID and C_Item.GetItemIconByID(e.itemID)
-    if ns.IsSecret(icon) then icon = nil end
-    s:Line({
-        h = LINE_H, icon = icon or COIN, text = what or source, sub = sub,
-        value = D.Money(e.copper, { sign = true, color = false }), valueColor = colors[e.copper < 0 and "BAD" or "GOOD"],
-        tooltip = guard(function(b) Kit.EntryTip(b, e, "Click to see entries like it in the ledger.") end, "entry tooltip"),
-        onClick = guard(function()
-            -- an entry older than the range would not be in the list
-            local inside = state.days == 0 or Data.Day() - Data.Day(e.t) < state.days
-            ledger({ source = e.source, view = "all", days = inside and state.days or 0 })
-        end, "entry"),
-    })
-end
-
-local function paintRight(chars)
-    local s = V.right
-    local at = s:Scrolled()
-    s:Begin()
-    s:Section("Best moves")
-    V.moves = {}
-    for i, key in ipairs(MOVES) do V.moves[i] = s:Piece("move", makeMove, MOVE_H, 2, key) end
-    s:Section("Recent activity", { action = { text = "Open the ledger", onClick = guard(function() ledger() end, "ledger link") } })
-    local list = Ledger.Recent(state.char, V.goal:IsShown() and RECENT_GOAL or RECENT)
-    for _, e in ipairs(list) do recentLine(s, e, not state.char and #chars > 1) end
-    if #list == 0 then
-        s:Text(Ledger.ArchiveInfo(state.char).archived > 0 and "These entries are archived. You can load them at the end of the Ledger's List."
-            or ns.Opt("ledger.on") == false and TRACKING_OFF
-            or "Nothing recorded yet. Loot, sell or buy something and it shows here.", { color = API.Colors().LABEL, size = 12 })
-    end
-    s:End()
-    s:ScrollTo(at)
-    paintMoves()
-end
-
-paint = function()
+local function paint()
     if V.broken then return end
-    local chars = Kit.Chars()
-    state.char = Kit.Known(state.char, chars)
-    ink(V.title, "TITLE")
-    local off = ns.Opt("ledger.on") == false
-    local words = off and TRACKING_OFF or "What you have, what comes in and where it goes."
-    if not off and #chars > 1 then
-        words = "All " .. #chars .. " characters on this auction house."
-        for _, c in ipairs(chars) do
-            if c.charKey == state.char then words = "Only " .. c.label .. "." end
-        end
-    end
-    V.meta:SetText(words)
-    ink(V.meta, off and "WARN" or "LABEL")
-    paintChips(chars)
-    paintTiles(chars)
-    paintGoal()
-    paintLeft()
-    paintRight(chars)
+    local char, days, chars = Kit.SharedChar(), Kit.SharedDays(), Kit.Chars()
+    paintTop()
+    paintTiles(char, days)
+    paintLeft(char, days, chars)
+    layRight()
 end
 
 -- Without tracking no LedgerChanged follows when your gold changes.
@@ -668,87 +644,56 @@ local function moneyChanged()
     ns.Debounce("overview money", 0.3, function() Window.Refresh("overview") end, "overview gold")
 end
 
----------------------------------------------------------------------------
--- Building it
----------------------------------------------------------------------------
-
-local function makeTiles(page)
-    V.tiles = {}
-    if not D.Has("tile") then return end
-    for i = 1, 4 do
-        local t = D.Tile(page)
-        t:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -TILES_Y)
-        t:EnableMouse(true)
-        t:SetScript("OnEnter", guard(function(self) Kit.Tip(self, self.title, self.tip) end, "tile tooltip"))
-        t:SetScript("OnLeave", guard(Kit.HideTip, "tile tooltip"))
-        V.tiles[i] = t
-    end
-    local width
-    local function lay()
-        local w = page:GetWidth()
-        if type(w) ~= "number" or w <= 0 or w == width then return end
-        width = w
-        local each = math.floor((w - 2 * EDGE - 3 * 8) / 4)
-        for i, t in ipairs(V.tiles) do
-            t:SetWidth(each)
-            t:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE + (i - 1) * (each + 8), -TILES_Y)
-        end
-    end
-    ns.HookScript(page, "OnSizeChanged", lay, "overview tiles")
-    lay()
-end
-
 local function build(page)
     V.page = page
-    V.title = newText(page, "head")
-    V.title:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -14)
-    V.title:SetText("Your gold")
-    V.meta = newText(page, "small")
-    V.meta:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -36)
-    V.meta:SetPoint("TOPRIGHT", page, "TOPRIGHT", -EDGE, -36)
     if not (D.Has("stack") and D.Has("itemicon")) then
         V.broken = true
-        V.meta:SetText("This version of DaylightUI can't show this page. The other tabs may still work.")
+        local text = newText(page, "small")
+        text:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -16)
+        text:SetText("This version of DaylightUI can't show this page. The other tabs may still work.")
+        ink(text, "LABEL")
         return
     end
+    local w = Kit.Size(page)
+    local wide = w - 2 * EDGE - RIGHT_W - BETWEEN
+    local half, rightX = floor((wide - GAP) / 2), EDGE + wide + BETWEEN
 
-    V.chars, V.ranges = {}, {}
-    V.menu = Kit.Chip(page, "", function(self) Kit.CharMenu(self, self.list, state.char, pick) end,
-        "Click to pick a character.", "overview character")
-    V.menu:Hide()
-    for i, r in ipairs(Kit.RANGES) do
-        V.ranges[i] = Kit.Chip(page, r.text, function()
-            state.days = r.days
-            paint()
-        end, r.tip, "overview range")
-        V.ranges[i].days = r.days
-    end
-    makeTiles(page)
-
-    local right = CreateFrame("Frame", nil, page)
-    right:SetWidth(RIGHT_W)
-    right:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -EDGE, 12)
-    local left = CreateFrame("Frame", nil, page)
-    left:SetPoint("BOTTOMRIGHT", right, "BOTTOMLEFT", -GAP, 0)
-    V.leftSide, V.rightSide = left, right
     V.goal = Goal.Strip(page)
     V.goal.window = page.win
-    V.goal:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -GOAL_Y)
-    V.goal:SetPoint("TOPRIGHT", page, "TOPRIGHT", -EDGE, -GOAL_Y)
-    V.setGoal = API.Link(page)
-    V.setGoal:SetPoint("TOPRIGHT", page, "TOPRIGHT", -EDGE, -12)
-    V.setGoal:SetScript("OnClick", guard(function() Goal.Open(page.win) end, "savings goal link"))
-    ns.HookScript(V.setGoal, "OnEnter", function(self)
-        Kit.Tip(self, "Set a savings goal", "Pick an amount to save up for. This page then shows how far along you are and about how long it still takes.")
-    end, "overview savings goal link")
-    ns.HookScript(V.setGoal, "OnLeave", Kit.HideTip, "overview savings goal link")
-    V.left = D.Stack(left, { top = 0, bottom = 0, side = 0 })
-    V.right = D.Stack(right, { top = 0, bottom = 0, side = 0 })
+    V.goal:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -Kit.TOP)
+    V.range = Kit.RangePick(page, { where = "overview range" })
+    V.char = Kit.CharPick(page, { where = "overview character" })
+
+    V.tiles = {}
+    for i, at in ipairs({ { EDGE, half }, { EDGE + half + GAP, half }, { rightX, RIGHT_W } }) do
+        local t = makeTile(page)
+        t:SetPoint("TOPLEFT", page, "TOPLEFT", at[1], -TILE_Y)
+        t:SetWidth(at[2])
+        V.tiles[i] = t
+    end
+
+    V.chartHead = Kit.Section(page)
+    V.chartHead:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -HEAD_Y)
+    V.chart = Charts.Line(page, { legend = false, gap = 50 })
+    V.chart:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -HEAD_Y - HEAD_H - 4)
+    V.sides = {}
+    for i, side in ipairs({ { dir = "in", title = "Where it came from", role = "GOOD" }, { dir = "out", title = "Spent on", role = "BAD" } }) do
+        side.head = Kit.Section(page)
+        side.list = Charts.HBars(page, { role = side.role, row = BAR_ROW, max = BARS,
+            onClick = guard(function(row) ledger({ source = row.key, view = "all" }) end, side.dir .. " bar") })
+        V.sides[i] = side
+    end
+
+    -- Its width follows in layRight.
+    V.rightHost = CreateFrame("Frame", nil, page)
+    V.rightHost:SetPoint("TOPLEFT", page, "TOPLEFT", rightX, -HEAD_Y)
+    V.rightHost:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", rightX, BOTTOM)
+    V.rightHost:SetWidth(RIGHT_W + D.EDGE_ROOM)
+    V.right = D.Stack(V.rightHost, { top = 0, bottom = 0, side = 0 })
 
     -- Crafts, deals and your gold are only watched while someone looks.
     ns.HookScript(page, "OnHide", function()
-        Maths.WatchMoves(false)
-        Goal.Close()
+        Todo.Watch(false, "overview")
         ns.Off("PLAYER_MONEY", moneyChanged)
     end, "overview hidden")
 end
@@ -757,10 +702,10 @@ Window.AddPage("overview", {
     build = build,
     fill = function()
         if not V.broken then
-            Maths.WatchMoves(true)
+            Todo.Watch(true, "overview")
             ns.On("PLAYER_MONEY", moneyChanged, "overview gold")
         end
         paint()
     end,
-    signals = { "LedgerChanged", "AuctionsChanged", "SettingsChanged", "GoalChanged" },
+    signals = { "LedgerChanged", "AuctionsChanged", "SettingsChanged", "GoalChanged", "CharForgotten" },
 })

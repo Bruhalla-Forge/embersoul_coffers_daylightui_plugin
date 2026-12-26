@@ -1,49 +1,62 @@
 -- EmberSoul Coffers: the What to make page (GPL-3.0, see Core.lua).
 --
 -- Every saved recipe of every character on this market, one row each, with what one
--- item costs to make, sells for and earns. Filters, two menus and sortable headings
--- above. Right: the picked recipe with who knows it, its materials for as many as you
--- want to make, the sum for one item, and buttons for the shopping list and the
--- profession window. Opens on a recipe with Window.Open("make", { recipeID =, char = }).
--- The figures come from Maths.lua, which works them out over a few seconds the first
--- time. Saved: the three filters (make.profit, make.now, make.busy).
+-- item costs to make, sells for and earns. Above it the profession, the character and the
+-- filters as dropdowns; a filter that is on stands under them with an x and how much it hides.
+-- Right: the picked recipe with who knows it, its materials for as many as you want to make,
+-- what one and all of them earn, and the button for the shopping list. While there is nothing
+-- to show both sides keep their places, in grey.
+--
+-- Opens on a recipe with Window.Open("make", { recipeID =, char = }).
+-- The figures come from Maths.lua, which works them out over a few seconds the first time.
+-- Saved: the filters (make.losses, make.now, make.busy).
 
 local ADDON, ns = ...
 if ns.idle then return end
 
-local Window = ns.Window
+local Window, Kit = ns.Window, ns.Kit
 if not Window.AddPage then return end
 
 local API, D, Data, Maths = ns.API, ns.D, ns.Data, ns.Maths
-local Cost, Recipes, Shopping = ns.Cost, ns.Recipes, ns.Shopping
+local Cost, Recipes, Shopping, Inv = ns.Cost, ns.Recipes, ns.Shopping, ns.Inv
 
 local floor, max, min = math.floor, math.max, math.min
 
-local EDGE = 16
+local EDGE = Kit.EDGE
 local SIDE_W = 316               -- the picked recipe, with the edge on its left
-local TOP = 96                   -- above the table
-local ROW_H, ROW_ICON = 40, 28
-local CHIP_GAP = 6
-local MENU_MIN, MENU_MAX = 120, 170
-local FOOT = 122                 -- the amount and the buttons under the recipe
+local LIST_OVER = 8              -- the list reaches this far into the gap before the side
+local LIST_END = SIDE_W + 20     -- the last column's right edge, from the page's right
+local TAGS_Y = 46                -- the filters that are on
+local LIST_Y, LIST_Y_TAGS = 44, 78   -- the list's top without and with that row
+local ROW_H, ROW_ICON, NAME_X = 40, 28, 42
+local SIDE_TOP = 58              -- under the picked recipe's name
+local INNER = SIDE_W - 2 * EDGE  -- what is on the side is this wide
+local inner = INNER              -- the same right now: a little less beside a scroll bar
+local FOOT, FOOT_SAID = 91, 113  -- the amount and the button; with a message above them
+local EARN_GAP, EARN_TIGHT = 11, 6   -- between the columns "One" and "For 10", and where room is short
+local EARN_LEAST = 95            -- the least width of the right one of them
 local MOST = 9999
+local SOON = 6                   -- seconds the game may take to open a profession
 local SEP = "  \194\183  "
-local TIMES = "\195\151"
 local NO_ICON = 134400           -- the game's question mark
+local LONG_NAME = "Elixir of Greater Firepower"   -- a name this wide should fit in the list
 
 local FILTERS = {
-    { id = "profit", text = "Profitable only", tip = "Only recipes that sell for more than they cost to make." },
-    { id = "now", text = "I can craft now", tip = "Only recipes a character can make right now: the materials are in their bags or bank, and it isn't on cooldown." },
-    { id = "busy", text = "Sells at least 10 a day", tip = "Only items that sell about 10 a day or more." },
+    { id = "losses", text = "Hide recipes that lose money", tag = "Losses hidden",
+      tip = "Recipes that cost more than they sell for are left out. Those without a price stay, at the end." },
+    { id = "now", text = "Only what I can craft now", tag = "Can craft now",
+      tip = "Only recipes a character has the materials for, in the bags or the bank, and no cooldown on." },
+    { id = "busy", text = "Only what sells 10 or more a day", tag = "Sells 10 a day",
+      tip = "Only items that sell about 10 a day or more." },
 }
 
 local COLS = {
     { id = "name", text = "Recipe", fill = true, sort = true },
-    { id = "cost", text = "Cost", width = 78, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "sell", text = "Sells for", width = 78, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "profit", text = "Profit", width = 78, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "margin", text = "Margin", width = 58, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "perDay", text = "Per day", width = 54, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "cost", text = "Cost", width = 60, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "sell", text = "Sells for", width = 60, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "profit", text = "Profit", width = 60, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "margin", text = "Margin", width = 46, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "perDay", text = "Sold a day", width = 50, justify = "RIGHT", sort = true, highFirst = true },
 }
 local NUMBERS = { "cost", "sell", "profit", "margin", "perDay" }
 
@@ -55,24 +68,18 @@ local byHand = false             -- the player picked or used it, or the page wa
 local goTo                       -- a recipe to scroll to once its row is there
 local wantChar                   -- the character the page was opened on that recipe for; one in the menu goes first
 local count = 1
-local said                       -- { text, role }: the answer to the last button
+local said                       -- { text, role, list }: the answer to the last click; list: with the link to the shopping list
 local shownRow                   -- the picked recipe's row, as last painted
 local rowOf = {}                 -- recipeID -> its table row, the same one at each fill
+local level = 1                  -- how short the list writes gold, one of WRITE
+local opening                    -- { id, line }: a recipe to show once the game has opened its profession
+local cantOpen = false           -- the game didn't open a profession for us this session
 
 ---------------------------------------------------------------------------
 -- Text, colors, tooltips
 ---------------------------------------------------------------------------
 
-local function ink(fs, role)
-    local c = API.Colors()[role]
-    if c then fs:SetTextColor(c[1], c[2], c[3]) end
-end
-
-local function newText(parent, size, justify)
-    local fs = D.Text(parent, size, justify or "LEFT")
-    fs:SetWordWrap(false)
-    return fs
-end
+local ink, newText = Kit.Ink, Kit.Text
 
 local function colored(text, role)
     local c = API.Colors()[role]
@@ -80,17 +87,32 @@ local function colored(text, role)
     return string.format("|cff%02x%02x%02x%s|r", floor(c[1] * 255 + 0.5), floor(c[2] * 255 + 0.5), floor(c[3] * 255 + 0.5), text)
 end
 
-local function plural(n, one, many) return n == 1 and ("1 " .. one) or (n .. " " .. many) end
+local function plural(n, one, many) return n == 1 and ("1 " .. one) or (Kit.Count(n) .. " " .. many) end
 
--- For the narrow columns: no copper from one gold on. The tooltip has it all.
-local function short(copper)
-    if not copper then return "-" end
+local function whole(copper, opts)
+    return D.Money(copper, { all = true, sign = opts and opts.sign, color = opts and opts.color })
+end
+
+-- Without the copper from one gold up: that is the last coin then.
+local function noCopper(copper, opts)
     local size = math.abs(copper)
-    if size >= 10000 then
-        size = floor(size / 100 + 0.5) * 100
-        copper = copper < 0 and -size or size
-    end
-    return D.Money(copper)
+    if size < 10000 then return whole(copper, opts) end
+    size = floor(size / 100 + 0.5) * 100
+    local text = whole(copper < 0 and -size or size, opts)
+    return text:match("^(.+) [^ ]+$") or text
+end
+
+local function rounded(copper, opts)
+    if math.abs(copper) < 1000000 then return noCopper(copper, opts) end
+    return D.Money(Kit.Rounded(copper), opts)
+end
+
+-- From the longest to the shortest way to write gold. The list uses the first two.
+local WRITE = { whole, noCopper, rounded }
+
+local function money(copper, short, opts)
+    if not copper then return "-" end
+    return WRITE[short](copper, opts)
 end
 
 local function profitRole(copper)
@@ -98,29 +120,15 @@ local function profitRole(copper)
     return copper > 0 and "GOOD" or copper < 0 and "BAD" or "VALUE"
 end
 
+local function marginText(margin)
+    local pct = margin and floor(margin * 100 + 0.5)
+    return not pct and "-" or pct > 999 and ">999%" or pct .. "%", pct and pct < 0 and "BAD" or "LABEL"
+end
+
 local function leftText(seconds)
     if seconds >= 86400 then return plural(floor(seconds / 86400), "day", "days") end
     if seconds >= 3600 then return floor(seconds / 3600) .. " h" end
     return max(1, floor(seconds / 60)) .. " min"
-end
-
-local function hideTip(owner)
-    if GameTooltip:IsOwned(owner) then GameTooltip:Hide() end
-end
-
--- words() -> title, text | nil, warning | nil
-local function addTip(frame, words, where)
-    frame:HookScript("OnEnter", ns.Guard(function(self)
-        local title, text, warning = words()
-        if not title then return end
-        local c = API.Colors()
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(title, c.TITLE[1], c.TITLE[2], c.TITLE[3], 1, true)
-        if text then GameTooltip:AddLine(text, c.TEXT[1], c.TEXT[2], c.TEXT[3], true) end
-        if warning then GameTooltip:AddLine(warning, c.WARN[1], c.WARN[2], c.WARN[3], true) end
-        GameTooltip:Show()
-    end, where))
-    frame:HookScript("OnLeave", hideTip)
 end
 
 local function whoName(w) return w.isMe and "You" or w.name end
@@ -132,6 +140,14 @@ local function whoState(w)
     return w.canMake and "missing materials" or "knows it", "LABEL"
 end
 
+-- "12, and 20 listed"
+local function haveText(row)
+    local have, listed = row.have or 0, row.listed or 0
+    if listed <= 0 then return have > 0 and Kit.Count(have) or "none" end
+    if have <= 0 then return Kit.Count(listed) .. " listed" end
+    return Kit.Count(have) .. ", and " .. Kit.Count(listed) .. " listed"
+end
+
 local function rowTip(owner, row)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     local c = API.Colors()
@@ -140,22 +156,21 @@ local function rowTip(owner, row)
     else
         GameTooltip:SetText(row.name, c.TITLE[1], c.TITLE[2], c.TITLE[3], 1, true)
     end
-    local function pair(label, value)
-        GameTooltip:AddDoubleLine(label, value, c.LABEL[1], c.LABEL[2], c.LABEL[3], c.VALUE[1], c.VALUE[2], c.VALUE[3])
-    end
     GameTooltip:AddLine(" ")
-    if row.cost then pair("Costs to make", D.Money(row.cost)) end
-    if row.sell then pair("Sells for", D.Money(row.sell)) end
-    if row.profit then pair("Profit after the cut", D.Money(row.profit)) end
+    local lines = {}
+    if row.cost then lines[#lines + 1] = { "Costs to make", whole(row.cost) } end
+    if row.sell then lines[#lines + 1] = { "Sells for", whole(row.sell) } end
+    if row.profit then lines[#lines + 1] = { "Profit after the cut", whole(row.profit, { sign = true }) } end
+    if row.itemID and row.have + row.listed > 0 then lines[#lines + 1] = { "You have", haveText(row) } end
     for i, w in ipairs(row.who) do
         if i > 6 then
-            GameTooltip:AddLine("and " .. (#row.who - 6) .. " more", c.LABEL[1], c.LABEL[2], c.LABEL[3])
+            lines[#lines + 1] = "and " .. (#row.who - 6) .. " more"
             break
         end
-        pair(whoName(w), (whoState(w)))
+        lines[#lines + 1] = { whoName(w), (whoState(w)) }
     end
-    local why = row.why
-    if why then GameTooltip:AddLine(why, c.WARN[1], c.WARN[2], c.WARN[3], true) end
+    Kit.AddLines(lines)
+    if row.why then GameTooltip:AddLine(row.why, c.WARN[1], c.WARN[2], c.WARN[3], true) end
     GameTooltip:Show()
 end
 
@@ -164,6 +179,26 @@ end
 ---------------------------------------------------------------------------
 
 local paint, paintSide
+
+local wides = {}                 -- size .. text -> px, until the text size changes
+local function wide(text, size)
+    local key = size .. text
+    local w = wides[key]
+    if not w then
+        w = Kit.Wide(text, size)
+        wides[key] = w
+    end
+    return w
+end
+D.Style(function() wipe(wides) end, "what to make widths")
+
+-- An amount in a right-aligned column. Kit.Wide adds a little to what a text measures, so
+-- that none is cut. These have no width of their own, so nothing cuts them.
+local ROOM = 1.08
+local function moneyWide(text)
+    local _, high = V.many:GetFont()
+    return math.ceil(wide(D.Right(text, high), "body") / ROOM)
+end
 
 local function makeLine(b)
     D.ItemIcon(b, ROW_ICON)
@@ -186,32 +221,73 @@ local function knownBy(who)
     return whoName(who[1]) .. (#who > 2 and " and " .. (#who - 1) .. " more" or "")
 end
 
+-- The words under a recipe's name. plain: without colors, to measure them.
+local function subText(row, plain)
+    local bits = {}
+    if V.several and not char then bits[1] = knownBy(row.who) end
+    if row.noteShort then bits[#bits + 1] = plain and row.noteShort or colored(row.noteShort, row.noteRole) end
+    local n = (row.have or 0) + (row.listed or 0)
+    if n > 0 then bits[#bits + 1] = "have " .. Kit.Count(n) end
+    return table.concat(bits, SEP)
+end
+
+local PLAIN = { color = false }
+local GAIN = { color = false, sign = true }
+
 local function fillLine(b, data, cols)
     local row = data.row
     D.SetItemIcon(b, row.icon or NO_ICON, row.quality)
-    local bits = {}
-    if V.several and not char then bits[1] = knownBy(row.who) end
-    if row.note then bits[#bits + 1] = colored(row.note, row.noteRole) end
-    local x, w = cols.name.x + ROW_ICON + 14, cols.name.w - ROW_ICON - 14
-    place(b, b.name, x, w, bits[1] and 8 or 0)
-    place(b, b.sub, x, w, -8)
-    b.name:SetText(row.name)
-    if row.quality then b.name:SetTextColor(D.QualityColor(row.quality)) else ink(b.name, "VALUE") end
-    b.sub:SetText(table.concat(bits, SEP))
-    ink(b.sub, "LABEL")
-
-    b.cost:SetText(short(row.cost))
-    b.sell:SetText(short(row.sell))
-    b.profit:SetText(short(row.profit))
-    local pct = row.margin and row.profit and floor(row.margin * 100 + 0.5)
-    b.margin:SetText(not pct and "-" or pct > 999 and ">999%" or pct .. "%")
+    b.cost:SetText(money(row.cost, level, PLAIN))
+    b.sell:SetText(money(row.sell, level, PLAIN))
+    b.profit:SetText(money(row.profit, level, GAIN))
+    local text, role = marginText(row.profit and row.margin)
+    b.margin:SetText(text)
     b.perDay:SetText(row.perDay and "~" .. row.perDay or "-")
     ink(b.cost, "LABEL")
     ink(b.sell, "LABEL")
     ink(b.profit, profitRole(row.profit))
-    ink(b.margin, not pct and "LABEL" or pct >= 20 and "GOOD" or pct < 0 and "BAD" or "VALUE")
+    ink(b.margin, role)
     ink(b.perDay, "LABEL")
-    for _, id in ipairs(NUMBERS) do place(b, b[id], cols[id].x, cols[id].w) end
+    for _, id in ipairs(NUMBERS) do
+        b[id]:ClearAllPoints()
+        b[id]:SetPoint("RIGHT", b, "LEFT", cols[id].x + cols[id].w, 0)
+    end
+
+    -- The name also takes what this row's cost leaves free of its column.
+    local spare = max(0, cols.cost.w - moneyWide(money(row.cost, level, PLAIN)))
+    local x, w = cols.name.x + NAME_X, cols.name.w - NAME_X + spare
+    local sub = subText(row)
+    place(b, b.name, x, w, sub ~= "" and 8 or 0)
+    place(b, b.sub, x, w, -8)
+    b.name:SetText(row.name)
+    if row.quality then b.name:SetTextColor(D.QualityColor(row.quality)) else ink(b.name, "VALUE") end
+    b.sub:SetText(sub)
+    ink(b.sub, "LABEL")
+end
+
+-- Sets the money columns' widths and `level`: with copper, unless names have no room then.
+local function measure(rows)
+    local width = Kit.Size(V.page) - SIDE_W + LIST_OVER - 2 * EDGE
+    local enough = wide(LONG_NAME, "body")
+    for try = 1, 2 do
+        level = try
+        local most = { cost = 0, sell = 0, profit = 0 }
+        for _, r in ipairs(rows) do
+            for id, w in pairs(most) do
+                if r[id] then most[id] = max(w, moneyWide(money(r[id], try, id == "profit" and GAIN or PLAIN))) end
+            end
+        end
+        for _, col in ipairs(COLS) do col.min = most[col.id] end
+        local cols, fits = V.table.head:Layout(width), true
+        for _, r in ipairs(rows) do
+            local room = cols.name.w - NAME_X + max(0, cols.cost.w - moneyWide(money(r.cost, try, PLAIN)))
+            if room < enough and room < max(wide(r.name, "body"), wide(subText(r, true), "small")) then
+                fits = false
+                break
+            end
+        end
+        if fits then return end
+    end
 end
 
 local function pick(recipeID, hand)
@@ -225,139 +301,363 @@ local function pick(recipeID, hand)
 end
 
 ---------------------------------------------------------------------------
--- The picked recipe
+-- The picked recipe: its pieces
 ---------------------------------------------------------------------------
 
--- A name on the left, an amount on the right.
+local function piece(s, kind, make, h, gap)
+    local b = s:Piece(kind, make, h, gap)
+    b:SetWidth(inner)
+    return b
+end
+
+local function heading(s, text, value, opts)
+    local b = piece(s, "heading", Kit.Section, 22, 8)
+    b.Put(text, value, opts)
+end
+
+-- A name on the left, words on the right.
 local function makePair(parent)
     local b = CreateFrame("Frame", nil, parent)
     b.value = newText(b, "body", "RIGHT")
-    b.value:SetPoint("RIGHT", b, "RIGHT", -2, 0)
+    b.value:SetPoint("RIGHT", b, "RIGHT", 0, 0)
     b.label = newText(b, "body")
-    b.label:SetPoint("LEFT", b, "LEFT", 2, 0)
+    b.label:SetPoint("LEFT", b, "LEFT", 0, 0)
     b.label:SetPoint("RIGHT", b.value, "LEFT", -8, 0)
     return b
 end
 
-local function pair(s, label, value, role)
-    local b = s:Piece("pair", makePair, 18, 3)
+local function pair(s, label, value, role, labelRole)
+    local b = piece(s, "pair", makePair, 20, 4)
     b.label:SetText(label)
-    ink(b.label, "LABEL")
+    ink(b.label, labelRole or "VALUE")
     b.value:SetText(value)
-    ink(b.value, role or "VALUE")
+    ink(b.value, role)
 end
 
-local function reagentTip(b, r)
+local function makeMaterial(parent)
+    local b = CreateFrame("Frame", nil, parent)
+    b:EnableMouse(true)
+    D.ItemIcon(b, 28)
+    b.edge:SetPoint("LEFT", b, "LEFT", 0, 0)
+    b.value = newText(b, "body", "RIGHT")
+    b.value:SetPoint("RIGHT", b, "RIGHT", 0, 8)
+    b.name = newText(b, "body")
+    b.name:SetPoint("LEFT", b, "LEFT", 36, 8)
+    b.name:SetPoint("RIGHT", b.value, "LEFT", -8, 0)
+    b.sub = newText(b, "small")
+    b.sub:SetPoint("LEFT", b, "LEFT", 36, -8)
+    b.sub:SetPoint("RIGHT", b, "RIGHT", 0, -8)
+    b:SetScript("OnEnter", ns.Guard(function(self) if self.tip then self.tip(self) end end, "what to make tooltip"))
+    b:SetScript("OnLeave", Kit.HideTip)
+    return b
+end
+
+-- A row of "What it earns": for one and for all of them.
+local function makeEarn(parent)
+    local b = CreateFrame("Frame", nil, parent)
+    b:EnableMouse(true)
+    b.all = newText(b, "body", "RIGHT")
+    b.all:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+    b.one = newText(b, "body", "RIGHT")
+    b.label = newText(b, "body")
+    b.label:SetPoint("LEFT", b, "LEFT", 0, 0)
+    -- only where the page has no room for the whole amount
+    Kit.AddTip(b, function() return b.tipTitle end, function() return b.tipLines end, "what to make tooltip")
+    return b
+end
+
+-- "What it earns" with the names of the two columns.
+local function makeEarnHead(parent)
+    local b = Kit.Section(parent)
+    b.one = newText(b, "small", "RIGHT")
+    return b
+end
+
+---------------------------------------------------------------------------
+-- The picked recipe: its content
+---------------------------------------------------------------------------
+
+local function nameOf(charKey)
+    for _, c in ipairs(Kit.Chars()) do
+        if c.charKey == charKey then return c.label end
+    end
+    return "that character"
+end
+
+-- Everyone who has some of what a slot takes: { { name, isMe, charKey, bags, bank, count }, ... }
+local function holders(ids)
+    local out, known = {}, {}
+    for _, id in ipairs(ids) do
+        for _, w in ipairs(Inv.Where(id).chars) do
+            local e = known[w.charKey]
+            if not e then
+                e = { charKey = w.charKey, name = w.name, isMe = w.isMe, bags = 0, bank = 0, count = 0 }
+                known[w.charKey] = e
+                out[#out + 1] = e
+            end
+            e.bags, e.bank, e.count = e.bags + w.bags, e.bank + w.bank, e.count + w.count
+        end
+    end
+    return out
+end
+
+local function materialTip(b, r)
     GameTooltip:SetOwner(b, "ANCHOR_LEFT")
     GameTooltip:SetItemByID(r.itemID)
-    local c = API.Colors()
+    local lines = {}
     if r.unit then
+        if r.need > 1 then lines[2] = { "All " .. Kit.Count(r.need), whole(r.unit * r.need) } end
         local from = Cost.SourceLabel(r.source)
-        GameTooltip:AddDoubleLine("Price each" .. (from and SEP .. from or ""), D.Money(r.unit),
-            c.LABEL[1], c.LABEL[2], c.LABEL[3], c.VALUE[1], c.VALUE[2], c.VALUE[3])
+        lines[1] = { "Price each" .. (from and SEP .. from or ""), whole(r.unit) }
     else
-        GameTooltip:AddLine("No price yet.", c.WARN[1], c.WARN[2], c.WARN[3])
+        lines[1] = "No price yet."
     end
-    if #r.ids > 1 then
-        GameTooltip:AddLine("The cheapest of " .. #r.ids .. " items that work here.", c.LABEL[1], c.LABEL[2], c.LABEL[3], true)
+    for _, w in ipairs(holders(r.ids)) do
+        if w.isMe then
+            if w.bags > 0 then lines[#lines + 1] = { "In your bags", Kit.Count(w.bags) } end
+            if w.bank > 0 then lines[#lines + 1] = { "In your bank", Kit.Count(w.bank) } end
+        else
+            lines[#lines + 1] = { "On " .. w.name, Kit.Count(w.count) }
+        end
     end
+    if #r.ids > 1 then lines[#lines + 1] = "The cheapest of " .. #r.ids .. " items that work here." end
+    Kit.AddLines(lines)
     GameTooltip:Show()
 end
 
--- What is still to get for `count`, in words.
+-- What is still to get for `count`, in words. Who counts for it is what the Shopping page
+-- says, so it matches the list; the materials above it are those of the maker.
 local function missingWords(row, info)
-    local missing = Cost.Missing(row.charKey, row.recipeID, count)
-    local n = #missing.rows
+    local n, copper, unpriced = Shopping.Missing(row.recipeID, row.charKey, count)
+    if not n then return nil end
+    local from = Shopping.FromKey()
     if n > 0 then
-        local unpriced = false
-        for _, r in ipairs(missing.rows) do unpriced = unpriced or r.cost == nil end
         local text = plural(n, "material", "materials") .. " missing"
-        if missing.total > 0 then text = text .. ", " .. (unpriced and "over " or "about ") .. D.Money(missing.total) end
-        return text .. ".", "WARN"
+        if from and from ~= row.charKey then text = text .. " on " .. nameOf(from) end
+        if copper <= 0 then return text, "WARN" end
+        local tail = unpriced > 0 and ", over " or ", about "
+        for try = 1, #WRITE do   -- on one line if there is a way
+            local line = text .. tail .. money(copper, try)
+            if try == #WRITE or wide(line, "body") <= V.stack:Width() then return line, "WARN" end
+        end
     end
-    local who = row.who[1]
-    for _, w in ipairs(row.who) do
-        if w.charKey == row.charKey then who = w end
+    local all = true
+    for _, r in ipairs(info.reagents) do all = all and (r.have or 0) >= r.need end
+    if all then
+        return (ns.IsMe(row.charKey) and "You have" or nameOf(row.charKey) .. " has") .. " everything for this", "GOOD"
     end
-    for _, r in ipairs(info and info.reagents or {}) do
-        if (r.have or 0) < r.need then return "You have all the materials, but some are on another character.", "TEXT" end
+    for _, r in ipairs(Shopping.Materials(row.recipeID, row.charKey, count) or {}) do
+        if r.have < r.need then return "Nothing to buy, the rest is in the mail", "LABEL" end
     end
-    if not who or who.isMe then return "You have everything for this.", "GOOD" end
-    return who.name .. " has everything for this.", "GOOD"
+    if from and from ~= row.charKey then return nameOf(from) .. " has everything for this", "LABEL" end
+    return "Nothing to buy, the rest is on another character", "LABEL"
+end
+
+-- How many items `count` crafts of a recipe make, as a number and in words.
+local function made(row)
+    local n = row and row.yield * count or 1
+    return n, n % 1 == 0 and Kit.Count(n) or "about " .. Kit.Count(floor(n + 0.5))
 end
 
 local function paintMaterials(s, c, row, info)
     local reagents = info and info.reagents or {}
-    s:Section(count == 1 and "Materials" or "Materials for " .. count, { value = info and info.cost and D.Money(info.cost * count) or nil })
-    for i, r in ipairs(reagents) do
-        local name, icon, quality = Shopping.ItemInfo(r.itemID)
-        local have, all = r.have or 0, 0
-        for _, id in ipairs(r.ids) do all = all + Cost.HaveAll(id) end
-        s:Line({ icon = icon or NO_ICON, text = name, color = quality and { D.QualityColor(quality) } or c.VALUE,
-                 value = TIMES .. r.need, valueColor = have >= r.need and c.GOOD or c.VALUE,
-                 sub = (ns.IsMe(row.charKey) and "have " or "has ") .. have .. (all > have and SEP .. (all - have) .. " elsewhere" or ""), subValue = r.unit and D.Money(r.unit * r.need) or "no price",
-                 subValueColor = r.unit and c.LABEL or c.WARN, id = row.recipeID .. ":" .. i,
-                 tooltip = function(b) reagentTip(b, r) end })
-    end
+    local n, words = made(row)
+    heading(s, n == 1 and "Materials" or "Materials for " .. words,
+        info and info.cost and whole(info.cost * count) or nil)
     if #reagents == 0 then
         s:Text("Its materials aren't saved yet. Open the profession window once.", { color = c.LABEL, size = 12 })
         return
     end
+    -- without copper when a name has no room beside it
+    local mine, short = ns.IsMe(row.charKey), 1
+    for _, r in ipairs(reagents) do
+        local need = r.unit and 36 + wide((Shopping.ItemInfo(r.itemID)), "body") + 8 + moneyWide(whole(r.unit * r.need)) or 0
+        if need > inner then short = 2 end
+    end
+    for _, r in ipairs(reagents) do
+        local name, icon, quality = Shopping.ItemInfo(r.itemID)
+        local have, others = r.have or 0, 0
+        for _, w in ipairs(holders(r.ids)) do
+            if w.charKey ~= row.charKey then others = others + w.count end
+        end
+        local b = piece(s, "material", makeMaterial, 34, 3)
+        b.tip = function(self) materialTip(self, r) end
+        D.SetItemIcon(b, icon or NO_ICON, quality)
+        b.name:SetText(name)
+        if quality then b.name:SetTextColor(D.QualityColor(quality)) else ink(b.name, "VALUE") end
+        b.value:SetText(r.unit and money(r.unit * r.need, short) or "")
+        local text = (mine and "have " or "has ") .. Kit.Count(have) .. " of " .. Kit.Count(r.need)
+        if have >= r.need then text = colored(text, "GOOD") end
+        if others > 0 then text = text .. ", " .. Kit.Count(others) .. " elsewhere" end
+        local price = r.unit and D.Money(r.unit, { pad = true, color = false }) or colored("no price yet", "WARN")
+        local tail = (r.unit and " each" or "") .. (r.source == "vendor" and ", vendor" or "")
+        text = text .. SEP .. price
+        if wide(text .. tail, "small") <= inner - 36 then text = text .. tail end   -- the tooltip says it too
+        b.sub:SetText(text)
+        ink(b.sub, "LABEL")
+    end
     local words, role = missingWords(row, info)
-    s:Text(words, { color = c[role], size = 12, gap = 8 })
+    if words then s:Text(words, { color = c[role], gap = 8 }) end
 end
 
-local function paintSum(s, c, row, info)
-    s:Section(row.enchant and "For one enchant" or "For one item")
-    local why = row.why
-    if row.cost then pair(s, "Materials", D.Money(row.cost)) end
-    if row.sell then pair(s, "Sells for", D.Money(row.sell)) end
-    if row.profit then
-        pair(s, "Auction house cut", D.Money(-row.cut))
-        pair(s, "Profit", D.Money(row.profit, { sign = true }), profitRole(row.profit))
-        if row.perDay then pair(s, "Sales per day", "~" .. row.perDay) end
-        if (count > 1 or row.yield > 1) and info and info.profit then
-            local made = row.yield * count
-            pair(s, "Profit for " .. (made % 1 == 0 and made or "about " .. floor(made + 0.5)),
-                D.Money(floor(info.profit * count + 0.5), { sign = true }), profitRole(info.profit))
+-- The columns "One" and, for more than one item, "For 10". Without a recipe: only dashes.
+local function paintEarns(s, c, row, info)
+    local n, words = made(row)
+    local two = n ~= 1 and info ~= nil
+    local one, all = {}, {}
+    if row then one = { cost = row.cost, sell = row.sell, cut = row.profit and -row.cut, profit = row.profit } end
+    if two then
+        all.cost = info.cost and info.cost * count
+        all.sell = info.sell and floor(info.sell * count + 0.5)
+        if info.profit then
+            all.profit = floor(info.profit * count + 0.5)
+            all.cut = -(all.sell - all.cost - all.profit)
         end
     end
-    if why then s:Text(why, { color = c.LABEL, size = 12, gap = 8 }) end
+
+    local lines = { { "Materials", "cost" } }
+    if not (row and row.enchant) then
+        lines[2], lines[3] = { "Sells for", "sell" }, { "Auction house cut", "cut" }
+        lines[4] = { "Profit", "profit" }
+    end
+    local function text(copper, key, short)
+        return money(copper, short, key == "profit" and { sign = true, color = false } or nil)
+    end
+    -- the longest way to write them that leaves room for the words
+    local short, second = 1, 0         -- second: the right column with the gap before it
+    for try = 1, #WRITE do
+        local left, w = 0, 0
+        for _, l in ipairs(lines) do
+            left = max(left, math.ceil(wide(l[1], "body") / ROOM) + EARN_TIGHT + moneyWide(text(one[l[2]], l[2], try)))
+            if two then w = max(w, moneyWide(text(all[l[2]], l[2], try)) + EARN_TIGHT) end
+        end
+        local room = inner - left
+        short, second = try, two and max(w, min(room, max(w - EARN_TIGHT, EARN_LEAST) + EARN_GAP)) or 0
+        if w <= room then break end
+    end
+    local shift = -second
+
+    local head = piece(s, "earnhead", makeEarnHead, 22, 8)
+    local forAll = "For " .. words
+    head.Put(row and row.enchant and "What it costs" or "What it earns", two and forAll or "One")
+    head.one:ClearAllPoints()
+    head.one:SetPoint("BOTTOMRIGHT", head, "BOTTOMRIGHT", shift, 4)
+    head.one:SetText(two and "One" or "")
+    ink(head.one, "LABEL")
+    if two then head.text:SetPoint("RIGHT", head.one, "LEFT", -8, 0) end
+
+    local gap = 6
+    local function add(label, first, second, role, labelRole, tip)
+        local b = piece(s, "earn", makeEarn, 20, gap)
+        gap = 3
+        b.label:SetText(label)
+        ink(b.label, labelRole)
+        b.one:ClearAllPoints()
+        b.one:SetPoint("RIGHT", b, "RIGHT", shift, 0)
+        b.one:SetText(first)
+        ink(b.one, role)
+        b.all:SetText(second or "")
+        ink(b.all, role)
+        b.tipTitle, b.tipLines = tip and label or nil, tip
+    end
+    local plain = row and "LABEL" or "OFF"
+    for _, l in ipairs(lines) do
+        local label, key = l[1], l[2]
+        local tip
+        if short > 1 and one[key] then
+            tip = { { "One", text(one[key], key, 1) } }
+            if two then tip[2] = { forAll, text(all[key], key, 1) } end
+        end
+        add(label, text(one[key], key, short), two and text(all[key], key, short) or nil,
+            row and key == "profit" and profitRole(row.profit) or plain, row and key == "profit" and "VALUE" or plain, tip)
+    end
+    if row and row.enchant then return end
+    local margin, role = marginText(row and row.profit and row.margin)
+    add("Margin", margin, nil, row and role or "OFF", plain)
+    add("Sold a day", row and row.perDay and "~" .. row.perDay or "-", nil, plain, plain)
+    add("You have", row and row.itemID and haveText(row) or "-", nil, plain, plain)
 end
 
--- Why "Open the recipe" is off right now | nil.
-local function whyNotOpen()
-    if not shownRow then return "Pick a recipe first." end
-    if not Recipes.Recipe(Data.CharKey(), shownRow.recipeID) then
-        local who = shownRow.who[1]
-        return (who and who.name or "Another character") .. " knows this recipe. This character doesn't."
-    end
-    if not Recipes.IsLive(shownRow.line) then
-        return "Open your " .. (shownRow.prof or "profession") .. " window first."
-    end
-    return nil
+---------------------------------------------------------------------------
+-- Opening the recipe in the profession window
+---------------------------------------------------------------------------
+
+local function showInProfession(recipeID)
+    return API.SelectCraftRecipe(recipeID) or (pcall(C_TradeSkillUI.OpenRecipe, recipeID))   -- or in the game's own window
+end
+
+-- Whether "Open the recipe" does something: this character knows it, and its profession is
+-- open or the game opens it for us.
+local function canOpen(row)
+    if not Recipes.Recipe(Data.CharKey(), row.recipeID) then return false end
+    return Recipes.IsLive(row.line) or not cantOpen and type(C_TradeSkillUI.OpenTradeSkill) == "function"
+end
+
+local function notOpened(prof)
+    opening, cantOpen = nil, true
+    said = { text = "The game didn't open it. Open your " .. prof .. " window yourself.", role = "WARN" }
 end
 
 local function openRecipe()
-    if whyNotOpen() then return end
-    byHand = true
-    if API.SelectCraftRecipe(shownRow.recipeID) then
-        said = nil
-    elseif not pcall(C_TradeSkillUI.OpenRecipe, shownRow.recipeID) then   -- the game's own profession window
-        said = { text = "The recipe didn't open.", role = "WARN" }
+    local row = shownRow
+    if not row or not canOpen(row) then return end
+    byHand, said, opening = true, nil, nil
+    if Recipes.IsLive(row.line) then
+        if not showInProfession(row.recipeID) then said = { text = "The recipe didn't open.", role = "WARN" } end
+        return paintSide()
+    end
+    local prof = row.prof or "profession"
+    if D.OpenProfession(row.line) then
+        local job = { id = row.recipeID, line = row.line }
+        opening = job
+        ns.After(SOON, function()
+            if opening ~= job then return end
+            notOpened(prof)
+            if V.page:IsVisible() then paintSide() end
+        end, "what to make open")
+    else
+        notOpened(prof)
     end
     paintSide()
 end
 
+-- The profession the player asked for is open and read: on to the recipe.
+local function openedNow()
+    local job = opening
+    if not job or not Recipes.IsLive(job.line) then return end
+    opening = nil
+    showInProfession(job.id)
+end
+
+---------------------------------------------------------------------------
+-- The picked recipe: painting
+---------------------------------------------------------------------------
+
 local function paintFoot()
     local row = shownRow
-    V.less.SetOff(not row or count <= 1)
-    V.more.SetOff(not row or count >= MOST)
-    ink(V.many, "LABEL")
-    local on = row and Shopping.OnList(row.recipeID, row.charKey) or 0
-    V.add.text:SetText(on > 0 and string.format("Add %d more (%d listed)", count, on) or "Add to shopping list")
-    V.add.SetOff(not row)
-    V.open.SetOff(whyNotOpen() ~= nil)
+    local on = row ~= nil
+    V.less.SetOff(not on or count <= 1)
+    V.more.SetOff(not on or count >= MOST)
+    V.amount:SetEnabled(on)
+    V.amount:SetAlpha(on and 1 or 0.5)
+    V.many:SetText(on and row.yield ~= 1 and "How many crafts" or "How many")
+    ink(V.many, on and "LABEL" or "OFF")
+    local listed = on and Shopping.OnList(row.recipeID, row.charKey) or 0
+    V.add.text:SetText(listed > 0 and string.format("Add %s more (%s listed)", Kit.Count(count), Kit.Count(listed)) or "Add to shopping list")
+    V.add.SetOff(not on)
+
+    -- A message moves the line above the amount up, and what scrolls ends there.
+    local foot = said and FOOT_SAID or FOOT
+    V.foot:ClearAllPoints()
+    V.foot:SetPoint("BOTTOMLEFT", V.side, "BOTTOMLEFT", EDGE, foot)
+    V.foot:SetPoint("BOTTOMRIGHT", V.side, "BOTTOMRIGHT", -EDGE, foot)
+    V.footTop = foot + 4
+    V.said:SetWidth(0)
+    V.said:SetText(said and said.text or "")
+    ink(V.said, said and said.role or "LABEL")
+    local link = said ~= nil and said.list == true
+    V.toList:SetShown(link)
+    if said and not link then V.said:SetWidth(INNER) end
 end
 
 local function makesWords(yield)
@@ -365,21 +665,59 @@ local function makesWords(yield)
     return "makes " .. (yield % 1 == 0 and yield or string.format("about %.1f", yield))
 end
 
-paintSide = function(hidden)
+-- Without a recipe: the same places, in grey.
+local function paintNoRecipe(s)
+    D.SetItemIcon(V.item, nil, nil)
+    V.item:SetAlpha(0.35)
+    V.name:SetText("Recipe")
+    ink(V.name, "OFF")
+    V.line:SetText("Profession")
+    ink(V.line, "OFF")
+    heading(s, "Who can make it")
+    pair(s, "Your characters who know it", "-", "OFF", "OFF")
+    heading(s, "Materials")
+    pair(s, "Each one with what you have and its price", "-", "OFF", "OFF")
+    paintEarns(s, API.Colors())
+end
+
+-- Coins at a right edge can hang over by more than half the text's height (see D.Right), and
+-- a scrolling frame cuts them off there. So it reaches past the lines. With a scroll bar
+-- there is no room for that, and the lines end a little earlier instead.
+local function setWidth(long)
+    local _, high = V.many:GetFont()
+    local coins = math.ceil(0.6 * (type(high) == "number" and high > 0 and high or 13))
+    V.long, inner = long, long and INNER - coins or INNER
+    V.scroll:SetPoint("BOTTOMRIGHT", V.side, "BOTTOMRIGHT", -EDGE + (long and 0 or D.EDGE_ROOM), V.footTop)
+end
+
+-- Whether what D.Stack drew is longer than what is seen of it.
+local function isLong(pieces)
+    local first, last = pieces[1], pieces[#pieces]
+    local top, bottom = first and first:GetTop(), last and last:GetBottom()
+    return top ~= nil and bottom ~= nil and top - bottom > (V.scroll:GetHeight() or 0) + 0.5
+end
+
+-- fill() draws the lines and returns what D.Stack's End did.
+local function draw(fill)
+    local was = V.long == true
+    setWidth(was)
+    if isLong(fill()) == was then return end
+    setWidth(not was)
+    if isLong(fill()) and was then   -- only the narrow way fits its scroll bar
+        setWidth(true)
+        fill()
+    end
+end
+
+local function fillSide()
     local row, s, c = shownRow, V.stack, API.Colors()
-    V.item:SetShown(row ~= nil)
-    V.name:SetShown(row ~= nil)
-    V.line:SetShown(row ~= nil)
-    if hidden ~= nil then V.hiddenRow = hidden end
-    local at = s:Scrolled()
     s:Begin()
     if not row then
-        s:Text(picked and "One moment, its figures are being worked out." or "Pick a recipe to see what it takes and what it earns.",
-            { color = c.LABEL })
-        s:End()
-        return paintFoot()
+        paintNoRecipe(s)
+        return s:End()
     end
     D.SetItemIcon(V.item, row.icon or NO_ICON, row.quality)
+    V.item:SetAlpha(1)
     V.name:SetText(row.name)
     if row.quality then V.name:SetTextColor(D.QualityColor(row.quality)) else ink(V.name, "VALUE") end
     local bits = { row.prof or "Profession" }
@@ -388,19 +726,27 @@ paintSide = function(hidden)
     V.line:SetText(table.concat(bits, SEP))
     ink(V.line, "LABEL")
 
-    if said then s:Text(said.text, { color = c[said.role] or c.LABEL, size = 12 }) end
     if V.hiddenRow then s:Text("The filters hide this recipe in the list.", { color = c.LABEL, size = 12 }) end
     local info = Cost.Recipe(row.charKey, row.recipeID, count)
-    s:Section("Who can make it")
+    heading(s, "Who can make it", nil, canOpen(row) and { link = {
+        text = opening and opening.id == row.recipeID and "Opening it" or "Open the recipe", onClick = openRecipe,
+        tip = "Shows it in your " .. (row.prof or "profession") .. " window." } } or nil)
     for _, w in ipairs(row.who) do
         local words, role = whoState(w)
         pair(s, whoName(w), words, role)
     end
     paintMaterials(s, c, row, info)
-    paintSum(s, c, row, info)
-    s:End()
-    s:ScrollTo(at)
+    paintEarns(s, c, row, info)
+    if row.why then s:Text(row.why, { color = c.LABEL, size = 12, gap = 8 }) end
+    return s:End()
+end
+
+paintSide = function(hidden)
+    if hidden ~= nil then V.hiddenRow = hidden end
     paintFoot()
+    local at = V.stack:Scrolled()
+    draw(fillSide)
+    V.stack:ScrollTo(shownRow and at or 0)
 end
 
 local function setCount(n, typing)
@@ -413,84 +759,152 @@ end
 
 local function addToList()
     if not shownRow then return end
-    byHand, said = true, nil
-    if not Shopping.AddRecipe(shownRow.recipeID, shownRow.charKey, count) then
+    byHand = true
+    if Shopping.AddRecipe(shownRow.recipeID, shownRow.charKey, count) then
+        said = { text = "Added " .. Kit.Count(count) .. ".", role = "LABEL", list = true }
+        count = 1
+        V.amount:SetText("1")
+        V.amount:ClearFocus()
+    else
         said = { text = "Nothing can be saved right now.", role = "WARN" }
     end
     paintSide()
 end
 
 ---------------------------------------------------------------------------
--- The two menus
+-- The row of dropdowns, and the filters that are on
 ---------------------------------------------------------------------------
 
-local function setLabel(b, text)
-    b.words:SetText(text)
-    b:SetWidth(max(MENU_MIN, min(MENU_MAX, math.ceil(b.words:GetUnboundedStringWidth()) + 38)))
+local function filterOn(id) return ns.Opt("make." .. id) == true end
+
+local function anyFilter()
+    for _, f in ipairs(FILTERS) do
+        if filterOn(f.id) then return true end
+    end
+    return false
+end
+
+local function changed()
+    V.table:Scroll(0)
+    paint()
+end
+
+local function setFilter(id, on)
+    ns.SetOpt("make." .. id, on)
+    changed()
+end
+
+local function menuChars()
+    local out = {}
+    for i, c in ipairs(Maths.MakeChars()) do out[i] = { charKey = c.charKey, label = c.name, isMe = c.isMe } end
+    return out
+end
+
+-- Makes a dropdown as wide as its text needs, but at least `least` px.
+local function fit(b, least)
+    b.w = nil
+    b.Paint()
+    if b:GetWidth() < least then
+        b.w = least
+        b.Paint()
+    end
 end
 
 -- A character or profession that is gone (another market, data reset) counts as all.
+-- -> the x behind the last dropdown
 local function paintMenus()
-    local chars, charName = Maths.MakeChars(), nil
-    for _, c in ipairs(chars) do
-        if c.charKey == char then charName = c.isMe and c.name .. " (you)" or c.name end
+    if char and not Kit.Known(char, Maths.MakeChars()) then char = nil end
+    local lines, known = Maths.MakeLines(char), false
+    for _, l in ipairs(lines) do known = known or l.line == line end
+    if not known then line = nil end
+    V.several = #Maths.MakeChars() > 1
+    local none = #lines == 0
+    fit(V.lineMenu, 130)
+    fit(V.charMenu, 126)
+    fit(V.filter, 78)
+    V.lineMenu:SetShown(#lines ~= 1 or line ~= nil)
+    V.lineMenu.SetOff(none, "There are no recipes to choose from yet.")
+    V.filter.SetOff(none, "There are no recipes to choose from yet.")
+    local x = EDGE
+    for _, b in ipairs({ V.lineMenu, V.charMenu, V.filter }) do
+        if b:IsShown() then
+            b:ClearAllPoints()
+            b:SetPoint("TOPLEFT", V.page, "TOPLEFT", x, -Kit.TOP)
+            x = x + b:GetWidth() + Kit.GAP
+        end
     end
-    if not charName then char = nil end
-    local lines, lineName = Maths.MakeLines(char), nil
-    for _, l in ipairs(lines) do
-        if l.line == line then lineName = l.name end
+    return x
+end
+
+-- The first of these that fits in `room` px.
+local function longest(texts, room)
+    for _, text in ipairs(texts) do
+        if wide(text, "small") <= room then return text end
     end
-    if not lineName then line = nil end
-    V.several = #chars > 1
-    V.charMenu:SetShown(#chars > 1)
-    V.lineMenu:SetShown(#lines > 1 or line ~= nil)
-    setLabel(V.charMenu, charName or "All characters")
-    setLabel(V.lineMenu, lineName or "All professions")
-    V.lineMenu:ClearAllPoints()
-    if #chars > 1 then
-        V.lineMenu:SetPoint("RIGHT", V.charMenu, "LEFT", -CHIP_GAP, 0)
+    return ""
+end
+
+-- state, n rows on show, all of them without a filter, how many lose money and are hidden
+local function paintTop(x, state, n, all, losses, done, total)
+    local tags = state ~= "none" and anyFilter()
+    local right = Kit.Size(V.page) - LIST_END
+    local forOne = "gold is for one item"
+
+    V.best:SetShown(state == "ready" and sortID ~= nil)
+    local room = right - x - (V.best:IsShown() and V.best:GetWidth() + 14 or 0)
+    local words = {}
+    if state == "wait" then
+        if total > 0 then
+            words = { string.format("Working out %s of %s recipes", Kit.Count(done), Kit.Count(total)),
+                      string.format("%s of %s", Kit.Count(done), Kit.Count(total)) }
+        end
+    elseif state == "ready" then
+        local text = n < all and Kit.Count(n) .. " of " .. plural(all, "recipe", "recipes") or plural(n, "recipe", "recipes")
+        local order = sortID == nil and ", best first" or ""
+        words = { text .. order, text }
+        if not tags then table.insert(words, 1, text .. order .. ", " .. forOne) end
+    end
+    V.meta:SetText(longest(words, room))
+    ink(V.meta, "LABEL")
+    V.meta:ClearAllPoints()
+    if V.best:IsShown() then
+        V.meta:SetPoint("RIGHT", V.best, "LEFT", -14, 0)
     else
-        V.lineMenu:SetPoint("TOPRIGHT", V.page, "TOPRIGHT", -SIDE_W - EDGE, -14)
+        V.meta:SetPoint("RIGHT", V.page, "TOPLEFT", right, -(Kit.TOP + Kit.H / 2))
     end
-    ink(V.charMenu.words, "TEXT")
-    ink(V.lineMenu.words, "TEXT")
-end
 
-local function openCharMenu(owner)
-    local keys, words = { "all" }, { all = "All characters" }
-    for _, c in ipairs(Maths.MakeChars()) do
-        keys[#keys + 1] = c.charKey
-        words[c.charKey] = c.isMe and c.name .. " (you)" or c.name
+    x = EDGE
+    for _, f in ipairs(FILTERS) do
+        local tag = V.tags[f.id]
+        tag:SetShown(tags and filterOn(f.id))
+        if tag:IsShown() then
+            tag.Put(f.tag)
+            tag:ClearAllPoints()
+            tag:SetPoint("TOPLEFT", V.page, "TOPLEFT", x, -TAGS_Y)
+            x = x + tag:GetWidth() + Kit.GAP
+        end
     end
-    API.Menu(owner, keys, words, char or "all", ns.Guard(function(key)
-        char = key ~= "all" and key or nil
-        V.table:Scroll(0)
-        paint()
-    end, "what to make menu"), 160)
-end
-
-local function openLineMenu(owner)
-    local keys, words = { "all" }, { all = "All professions" }
-    for _, l in ipairs(Maths.MakeLines(char)) do
-        keys[#keys + 1] = l.line
-        words[l.line] = l.name
+    V.note:SetShown(tags)
+    V.unit:SetShown(tags)
+    if tags then
+        local text = ""
+        if state == "ready" then
+            if losses == all - n and filterOn("losses") then
+                text = losses == 0 and "no recipe loses money" or losses == 1 and "1 recipe that loses money"
+                    or Kit.Count(losses) .. " recipes that lose money"
+            else
+                text = plural(all - n, "recipe hidden", "recipes hidden")
+            end
+        end
+        x = x + 8
+        V.note:SetText(longest({ text }, right - x))
+        V.note:ClearAllPoints()
+        V.note:SetPoint("LEFT", V.page, "TOPLEFT", x, -(TAGS_Y + 12))
+        V.unit:SetText(longest({ forOne }, right - x - wide(text, "small") - 14))
+        ink(V.note, "OFF")
+        ink(V.unit, "OFF")
     end
-    API.Menu(owner, keys, words, line or "all", ns.Guard(function(key)
-        line = key ~= "all" and key or nil
-        V.table:Scroll(0)
-        paint()
-    end, "what to make menu"), 160)
-end
-
-local function menuButton(page, open)
-    local b = API.Button(page, "", 24)
-    b.words = newText(b, "small")
-    b.words:SetPoint("LEFT", b, "LEFT", 12, 0)
-    b.words:SetPoint("RIGHT", b, "RIGHT", -24, 0)
-    local arrow = API.Icon(b, "ui-chevron.png", 10)
-    arrow:SetPoint("RIGHT", b, "RIGHT", -9, 0)
-    b:SetScript("OnClick", ns.Guard(open, "what to make menu"))
-    return b
+    V.list:SetPoint("TOPLEFT", V.page, "TOPLEFT", 0, -(tags and LIST_Y_TAGS or LIST_Y))
 end
 
 ---------------------------------------------------------------------------
@@ -504,42 +918,36 @@ local function rowIn(rows, recipeID)
     return nil
 end
 
-local function emptyWords(state, done, total)
-    if state == "wait" then
-        return total > 0 and string.format("Working out what your recipes earn: %d of %d.", done, total) or "One moment."
+-- The names of this character's crafting professions, for "Open your ... window".
+local function myProfessions()
+    local names = {}
+    for _, p in ipairs(Data.CharKey() and Recipes.Professions(Data.CharKey()) or {}) do
+        if p.craftUI == true then names[#names + 1] = p.name end
     end
-    if state == "none" then
-        return "No saved recipes yet. Open a profession window once and its recipes show here. Your other characters' recipes are saved when they do the same."
-    end
-    return "No recipe matches. Turn off a filter above to see more."
+    return names
 end
 
-local function paintTop(state, n, done, total)
-    ink(V.title, "TITLE")
-    local text
+-- What stands in an empty list: what is so, and what to do.
+local function emptyWords(state, done, total)
     if state == "wait" then
-        text = total > 0 and string.format("Working out %d of %d recipes", done, total) or ""
-    elseif state == "none" then
-        text = ""
-    else
-        text = plural(n, "recipe", "recipes") .. SEP .. "gold is for one item"
+        return "Working out what your recipes earn",
+            total > 0 and string.format("%s of %s", Kit.Count(done), Kit.Count(total)) or "One moment"
     end
-    V.meta:SetText(text)
-    ink(V.meta, "LABEL")
-    for _, f in ipairs(FILTERS) do
-        V.chips[f.id].FitWidth()   -- the player's text size can change
-        V.chips[f.id].SetOn(ns.Opt("make." .. f.id) == true)
+    if state == "ready" then return "No recipe matches", "Take off a filter above to see more" end
+    local names = myProfessions()
+    if #names == 0 then
+        return "No recipes yet", "Learn a profession, or log on to a character who has one"
     end
-    V.best.SetLabel("Best first")
-    V.best:SetShown(sortID ~= nil)
+    return "No recipes yet", "Open your " .. Kit.Names(names) .. (#names > 1 and " windows" or " window") .. " once"
 end
 
 paint = function()
     if V.broken or not V.table then return end
-    paintMenus()
-    local opts = { char = char, line = line, profit = ns.Opt("make.profit") == true, now = ns.Opt("make.now") == true,
-                   busy = ns.Opt("make.busy") == true, fresh = picked }
-    local rows, state, done, total = Maths.MakeRows(opts, sortID, desc)
+    local x = paintMenus()
+    local rows, state, done, total, losses = Maths.MakeRows({ char = char, line = line, losses = filterOn("losses"),
+        now = filterOn("now"), busy = filterOn("busy"), fresh = picked }, sortID, desc)
+    local all = #rows + (losses or 0)
+    if filterOn("now") or filterOn("busy") then all = #(Maths.MakeRows({ char = char, line = line })) end
 
     local row, at = rowIn(rows, picked)
     local hidden = false
@@ -559,9 +967,8 @@ paint = function()
     end
     shownRow = row
 
-    local list, most = {}, { cost = 0, sell = 0, profit = 0 }
+    local list = {}
     for i, r in ipairs(rows) do
-        for id, n in pairs(most) do most[id] = max(n, math.abs(r[id] or 0)) end
         local data = rowOf[r.recipeID]
         if not data then
             data = { kind = "line" }
@@ -570,11 +977,8 @@ paint = function()
         data.row = r
         list[i] = data
     end
-    for _, col in ipairs(COLS) do
-        if most[col.id] then
-            col.min = D.MoneyWide(V.page, most[col.id], function(copper) return short(col.id == "profit" and -copper or copper) end)
-        end
-    end
+    paintTop(x, state, #rows, all, losses or 0, done, total)
+    measure(rows)
     V.table:SetRows(list, true)
     V.table:Pick(at)
     if goTo and row then
@@ -582,9 +986,13 @@ paint = function()
         goTo = nil
     end
     V.empty:SetShown(#rows == 0)
-    V.empty:SetText(#rows == 0 and emptyWords(state, done, total) or "")
-    ink(V.empty, "LABEL")
-    paintTop(state, #rows, done, total)
+    if #rows == 0 then
+        local title, words = emptyWords(state, done, total)
+        V.empty.title:SetText(title)
+        V.empty.words:SetText(words)
+        ink(V.empty.title, "VALUE")
+        ink(V.empty.words, "LABEL")
+    end
     paintSide(hidden)
 end
 
@@ -594,52 +1002,52 @@ end
 
 local function buildSide(page)
     local side = CreateFrame("Frame", nil, page)
+    V.side = side
     side:SetWidth(SIDE_W)
     side:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, 0)
     side:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", 0, 0)
     local rule = API.Rule(side, true)
-    rule:SetPoint("TOPLEFT", side, "TOPLEFT", 0, -14)
-    rule:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", 0, 12)
+    rule:SetPoint("TOPLEFT", side, "TOPLEFT", 0, -12)
+    rule:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", 0, 14)
 
     V.item = CreateFrame("Frame", nil, side)
     V.item:SetSize(38, 38)
-    V.item:SetPoint("TOPLEFT", side, "TOPLEFT", EDGE, -14)
+    V.item:SetPoint("TOPLEFT", side, "TOPLEFT", EDGE, -11)
     D.ItemIcon(V.item, 36)
     V.item.edge:SetPoint("TOPLEFT", V.item, "TOPLEFT", 0, 0)
     V.item:EnableMouse(true)
     V.item:SetScript("OnEnter", ns.Guard(function(self) if shownRow then rowTip(self, shownRow) end end, "what to make tooltip"))
-    V.item:SetScript("OnLeave", hideTip)
+    V.item:SetScript("OnLeave", Kit.HideTip)
     V.name = newText(side, "head")
-    V.name:SetPoint("TOPLEFT", V.item, "TOPRIGHT", 10, -2)
-    V.name:SetPoint("RIGHT", side, "RIGHT", -EDGE, 0)
+    V.name:SetPoint("LEFT", side, "TOPLEFT", EDGE + 46, -20)
+    V.name:SetPoint("RIGHT", side, "TOPRIGHT", -EDGE, -20)
     V.line = newText(side, "small")
-    V.line:SetPoint("BOTTOMLEFT", V.item, "BOTTOMRIGHT", 10, 2)
-    V.line:SetPoint("RIGHT", side, "RIGHT", -EDGE, 0)
-    V.stack = D.Stack(side, { top = 62, bottom = FOOT, side = EDGE })
+    V.line:SetPoint("LEFT", side, "TOPLEFT", EDGE + 46, -39)
+    V.line:SetPoint("RIGHT", side, "TOPRIGHT", -EDGE, -39)
 
-    local line2 = API.Rule(side)
-    line2:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", EDGE, FOOT - 8)
-    line2:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -EDGE, FOOT - 8)
+    V.scroll = CreateFrame("Frame", nil, side)
+    V.scroll.win = page.win
+    V.scroll:SetPoint("TOPLEFT", side, "TOPLEFT", EDGE, -SIDE_TOP)
+    V.scroll:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -EDGE + D.EDGE_ROOM, FOOT + 4)
+    V.stack = D.Stack(V.scroll, { top = 0, bottom = 0, side = 0 })
 
-    V.open = API.Button(side, "Open the recipe", 26)
-    V.open:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", EDGE, 12)
-    V.open:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -EDGE, 12)
-    V.open:SetMotionScriptsWhileDisabled(true)   -- the tooltip says why it is off
-    V.open:SetScript("OnClick", ns.Guard(openRecipe, "what to make open"))
-    addTip(V.open, function() return "Open the recipe", "Shows it in your profession window.", whyNotOpen() end, "what to make tooltip")
+    V.foot = API.Rule(side)
+    V.said = newText(side, "small")
+    V.said:SetPoint("TOPLEFT", V.foot, "BOTTOMLEFT", 0, -8)
+    V.toList = Kit.Link(side, "Open the shopping list", function() Window.Open("shopping") end, nil, "what to make link")
+    V.toList:SetPoint("LEFT", V.said, "RIGHT", 5, 0)
 
-    V.add = API.Button(side, "Add to shopping list", 26)
-    V.add:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", EDGE, 44)
-    V.add:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -EDGE, 44)
+    V.add = API.Button(side, "Add to shopping list", 28)
+    V.add:SetPoint("BOTTOMLEFT", side, "BOTTOMLEFT", EDGE, 14)
+    V.add:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -EDGE, 14)
     V.add:SetScript("OnClick", ns.Guard(addToList, "what to make add"))
-    addTip(V.add, function()
-        return "Add to shopping list", "Adds the materials for this many. What you already own is subtracted."
-    end, "what to make tooltip")
+    API.MainButton(V.add, true)
+    Kit.AddTip(V.add, "Add to shopping list", "Adds the materials for this many. What you already own is subtracted.", "what to make tooltip")
 
     V.many = newText(side, "body")
     V.more = API.Button(side, "+", 24)
     V.more:SetWidth(26)
-    V.more:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -EDGE, 80)
+    V.more:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", -EDGE, 56)
     V.more:SetScript("OnClick", ns.Guard(function() setCount(count + 1) end, "what to make amount"))
     V.amount = API.Input(side, { numeric = true, justify = "CENTER", height = 24, maxLetters = 4,
         onChange = ns.Guard(function(text, byPlayer)
@@ -653,9 +1061,57 @@ local function buildSide(page)
     V.less:SetWidth(26)
     V.less:SetPoint("RIGHT", V.amount, "LEFT", -6, 0)
     V.less:SetScript("OnClick", ns.Guard(function() setCount(count - 1) end, "what to make amount"))
-    V.many:SetPoint("LEFT", side, "BOTTOMLEFT", EDGE, 92)
+    V.many:SetPoint("LEFT", side, "BOTTOMLEFT", EDGE, 68)
     V.many:SetPoint("RIGHT", V.less, "LEFT", -8, 0)
-    V.many:SetText("How many crafts")
+end
+
+local function buildTop(page)
+    V.lineMenu = Kit.Pick(page, {
+        where = "what to make menu", most = 170,
+        items = function()
+            local out = { { key = false, text = "All professions" } }
+            for i, l in ipairs(Maths.MakeLines(char)) do out[i + 1] = { key = l.line, text = l.name } end
+            return out
+        end,
+        current = function() return line or false end,
+        onPick = function(key)
+            line = key or nil
+            changed()
+        end,
+    })
+    V.charMenu = Kit.CharPick(page, {
+        where = "what to make menu", chars = menuChars, get = function() return char end,
+        set = function(key)
+            char = key
+            changed()
+        end,
+    })
+    V.charMenu.most = 150
+    V.filter = Kit.Pick(page, {
+        where = "what to make filter", menuW = 230,
+        label = function() return "Filter" end,
+        items = function()
+            local out = {}
+            for i, f in ipairs(FILTERS) do out[i] = { key = f.id, text = f.text } end
+            return out
+        end,
+        checked = filterOn,
+        onPick = function(id) setFilter(id, not filterOn(id)) end,
+    })
+    V.tags = {}
+    for _, f in ipairs(FILTERS) do
+        V.tags[f.id] = Kit.Tag(page, function() setFilter(f.id, false) end, f.tip, "what to make filter")
+    end
+    V.meta = newText(page, "small", "RIGHT")
+    V.note = newText(page, "small")
+    V.unit = newText(page, "small", "RIGHT")
+    V.unit:SetPoint("RIGHT", page, "TOPRIGHT", -LIST_END, -(TAGS_Y + 12))
+    V.best = Kit.Link(page, "Best first", function()
+        sortID, desc = nil, nil
+        V.table.head:SetSort(nil, false)
+        changed()
+    end, "Sorts by profit times how many sell a day, as at first.", "what to make sort")
+    V.best:SetPoint("RIGHT", page, "TOPRIGHT", -LIST_END, -(Kit.TOP + Kit.H / 2))
 end
 
 local function build(page)
@@ -667,49 +1123,13 @@ local function build(page)
         text:SetText("This version of DaylightUI can't show this page. The other tabs may still work.")
         return
     end
-    V.charMenu = menuButton(page, openCharMenu)
-    V.charMenu:SetPoint("TOPRIGHT", page, "TOPRIGHT", -SIDE_W - EDGE, -14)
-    V.lineMenu = menuButton(page, openLineMenu)
-    V.title = newText(page, "head")
-    V.title:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -14)
-    V.title:SetText("What to make")
-    V.meta = newText(page, "small")
-    V.meta:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -38)
-    V.meta:SetWidth(270)
-
-    V.chips = {}
-    local before
-    for _, f in ipairs(FILTERS) do
-        local chip = API.Chip(page, f.text)
-        if before then
-            chip:SetPoint("LEFT", before, "RIGHT", CHIP_GAP, 0)
-        else
-            chip:SetPoint("TOPLEFT", page, "TOPLEFT", EDGE, -62)
-        end
-        before = chip
-        chip:SetScript("OnClick", ns.Guard(function()
-            ns.SetOpt("make." .. f.id, ns.Opt("make." .. f.id) ~= true)
-            V.table:Scroll(0)
-            paint()
-        end, "what to make filter"))
-        addTip(chip, function() return f.text, f.tip end, "what to make tooltip")
-        V.chips[f.id] = chip
-    end
-    V.best = API.Link(page)
-    V.best.SetLabel("Best first")
-    V.best:SetPoint("TOPRIGHT", page, "TOPRIGHT", -SIDE_W - EDGE, -64)
-    V.best:SetScript("OnClick", ns.Guard(function()
-        sortID, desc = nil, nil
-        V.table.head:SetSort(nil, false)
-        V.table:Scroll(0)
-        paint()
-    end, "what to make sort"))
-    addTip(V.best, function()
-        return "Best first", "Sorts by profit times sales per day. This is the default order."
-    end, "what to make tooltip")
-
-    V.table = D.Table(page, {
-        head = COLS, top = TOP, bottom = 12, right = SIDE_W, rowHeight = { line = ROW_H },
+    buildTop(page)
+    V.list = CreateFrame("Frame", nil, page)   -- its top moves with the row of filters
+    V.list.win = page.win
+    V.list:SetPoint("TOPLEFT", page, "TOPLEFT", 0, -LIST_Y)
+    V.list:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", LIST_OVER - SIDE_W, 0)
+    V.table = D.Table(V.list, {
+        head = COLS, top = 0, bottom = 14, rowHeight = { line = ROW_H },
         make = { line = makeLine }, fill = { line = ns.Guard(fillLine, "what to make row") },
         onSort = ns.Guard(function(id, down)
             sortID, desc = id, down
@@ -720,14 +1140,19 @@ local function build(page)
             pick(data.row.recipeID, true)
             paint()
         end, "what to make row"),
-        onEnter = function(b, data) rowTip(b, data.row) end,
-        onLeave = hideTip,
+        onEnter = ns.Guard(function(b, data) rowTip(b, data.row) end, "what to make tooltip"),
+        onLeave = Kit.HideTip,
         link = function(data) return data.row.itemID and (select(2, C_Item.GetItemInfo(data.row.itemID))) or nil end,
     })
-    V.empty = API.Text(V.table.view, "body", "CENTER")
-    V.empty:SetWordWrap(true)
-    V.empty:SetPoint("CENTER", V.table.view, "CENTER", 0, 0)
-    V.empty:SetWidth(420)
+    V.empty = CreateFrame("Frame", nil, V.table.view)
+    V.empty:SetSize(1, 1)
+    V.empty:SetPoint("CENTER", V.table.view, "CENTER", 0, 20)
+    V.empty.title = newText(V.empty, "head", "CENTER")
+    V.empty.title:SetPoint("BOTTOM", V.empty, "CENTER", 0, 4)
+    V.empty.words = API.Text(V.empty, "body", "CENTER")
+    V.empty.words:SetWordWrap(true)
+    V.empty.words:SetWidth(420)
+    V.empty.words:SetPoint("TOP", V.empty, "CENTER", 0, -6)
     buildSide(page)
     ns.HookScript(page, "OnHide", function() said = nil end, "what to make hidden")
 end
@@ -753,7 +1178,8 @@ Window.AddPage("make", {
 -- Which profession is open is known a moment after the window shows it.
 local function professionChanged(event)
     ns.Debounce("what to make profession", event == "TRADE_SKILL_CLOSE" and 0 or 0.6, function()
-        if V.open and V.page:IsVisible() then paintFoot() end
+        openedNow()
+        if V.stack and V.page:IsVisible() then paintSide() end
     end, "what to make profession")
 end
 for _, event in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "TRADE_SKILL_CLOSE" }) do

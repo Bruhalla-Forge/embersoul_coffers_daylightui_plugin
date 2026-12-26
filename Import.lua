@@ -7,7 +7,8 @@
 --     the last copy made. The first time the plugin runs by itself closes that
 --     (import.used): from then on our table holds data of its own.
 --   * A plugin that ran by itself before anything was copied gets one copy put
---     under its own data: nothing it already has is replaced.
+--     under its own data: nothing it already has is replaced, and a character the player
+--     had it forget stays away.
 --   * Converts into tables of its own, a little each frame, and puts them into
 --     our saved table in one go at the end. Interrupted before that, nothing was
 --     changed and the next login starts over. import.done is set last.
@@ -421,7 +422,7 @@ end
 local function copyChars()
     ns.SpreadPairs(tbl(old.chars), 1, function(key, c)
         local newKey = type(c) == "table" and newCharKey(key)
-        if not newKey then return end
+        if not newKey or Data.IsForgotten(newKey, c) then return end
         stage.chars[newKey] = convertChar(c)
         stage.charFrom[newKey] = key
     end, function(handle)

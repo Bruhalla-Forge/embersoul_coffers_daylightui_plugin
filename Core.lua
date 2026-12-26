@@ -46,7 +46,7 @@ ns.idleWhy = nil       -- the same as a sentence for the player
 for _, name in ipairs({ "Data", "Import", "Inv", "Prices", "Disenchant", "Recipes", "Cost", "Rules",
                         "Ledger", "Mail", "Shopping", "Charts", "Tooltip", "Sell", "Auctions", "Buy",
                         "RulesTab", "ShopTab", "Pane", "D", "Probe", "Window", "Maths", "Archive", "LedgerPage",
-                        "Goal" }) do
+                        "Goal", "Kit", "Todo", "Side" }) do
     ns[name] = ns[name] or {}
 end
 
@@ -55,12 +55,17 @@ end
 ns.DEFAULTS = {
     tooltip = { on = true, advice = true, perDay = true, disenchant = true, deposit = true, usedIn = true, usual = true },
     advisor = { mode = "pct", pct = 20, fixed = 5000 },   -- how much the auction house must beat a vendor by
-    alerts = { undercut = true },
-    ah = { rules = true, shopping = true, buyInfo = true, chart = true, deals = 70 },   -- deals: % of the usual price
+    alerts = { undercut = true, vendor = true },
+    ah = { rules = true, shopping = true, buyInfo = true, deals = 70 },   -- deals: % of the usual price, while DaylightUI has no Deal price
+    side = { on = true, open = true, buy = "shopping", sell = "price", auctions = "today", days = 30 },   -- the window beside the auction house, and its view for each tab
+    shop = { group = "where" },   -- "where" | "recipe" | "none"
     pane = { on = true, folded = false },
     ledger = { on = true, group = true, least = 0 },   -- group: loot of one hour and zone on one line; least: hide smaller amounts, in copper
     open = { minimap = true, auction = true, bags = true, angle = 215 },   -- ways to open the window; angle: the minimap button's place
-    make = { profit = false, now = false, busy = false },   -- the chips on the What to make page
+    make = { losses = true, now = false, busy = false },   -- filters on the What to make page; losses: hide what loses money
+    view = { days = 14, ledger = "list", by = "day", prices = 30 },   -- days: the range Overview and Ledger share, 0 for all time
+    todo = { undercut = true, expired = true, ending = true, ended = true, mail = true, scan = true, craft = true, deal = true,
+             hours = 1, age = 2, unit = "days" },   -- what shows under "What to do now"; hours: ending soon; age and unit: old prices
 }
 
 ---------------------------------------------------------------------------
@@ -757,7 +762,7 @@ local KEY_BUTTONS = {
 ns.KEY_BUTTONS = KEY_BUTTONS
 
 BINDING_HEADER_EMBERSOULCOFFERSDAYLIGHT = ns.TITLE
-_G["BINDING_NAME_CLICK " .. KEY_BUTTONS.buyNext .. ":LeftButton"] = "Buy next on the shopping list"
+_G["BINDING_NAME_CLICK " .. KEY_BUTTONS.buyNext .. ":LeftButton"] = "Open the next item on the shopping list"
 _G["BINDING_NAME_CLICK " .. KEY_BUTTONS.repostNext .. ":LeftButton"] = "Repost next expired auction"
 _G["BINDING_NAME_CLICK " .. KEY_BUTTONS.toggle .. ":LeftButton"] = "Open or close Coffers"
 

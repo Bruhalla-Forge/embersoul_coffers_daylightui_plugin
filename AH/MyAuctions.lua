@@ -15,6 +15,10 @@
 -- what you carry is other stock. The letters read are saved, as they may be taken long
 -- before the auction house tells that the auction is gone.
 --
+-- Cancelled. An auction you cancel while it is undercut goes on the expired list too, marked
+-- `cancelled`: its item comes back in the mail and is there to be posted again. Other
+-- cancelled ones don't.
+--
 -- Our own posts. The game's list is read again once you pause. Until it shows the new
 -- auction, that post stands in for it. A post without an answer may have gone up all the
 -- same: the list is read soon after it, and its item is passed over until that tells.
@@ -35,24 +39,41 @@
 -- status = "active" | "sold" | "expired", endsAt, key (gear with a random suffix),
 -- guess }, ... } }. An expired one may also have waits (it ran out for sure, but its
 -- letter wasn't seen yet), seen (when it was last known to be up), lies and pays (its returned letter, or a payment on its way
--- that may be for it, was in the mailbox: how many letters there were in all then), and
+-- that may be for it, was in the mailbox: how many letters there were in all then),
+-- cancelled (you took it down; endsAt is when), and
 -- sent = { qty, per, each, key, at, endsAt }: a post of it without an answer. A sold one
--- has paid once its sale letter was read. An auction gone before its end that you didn't
--- cancel was sold too.
+-- has at = when that was first known, seen as above, and paid once its sale letters were read:
+-- one for each buyer. An auction gone before its end that you didn't cancel was sold too.
 --
 -- API
 --   A.Expired() -> rows, those in your bags first:
 --       { itemID, key, name, icon, quality, qty, each = last price each, endsAt, guess,
 --         inBags, away = why what you carry isn't it | nil, have, now = the price it would
 --         go up at | nil, ready = now is recent enough to post at, hours, held = why not | nil,
---         price = D.Sell.Price's answer | nil, unsure = its last post had no answer yet, entry }
+--         price = D.Sell.Price's answer | nil, unsure = its last post had no answer yet,
+--         cancelled = you took it down after it was undercut, entry }
+--   A.ToRepost() -> the rows of A.Expired that can go up again: in your bags, not held by a rule
 --   A.NextExpired() -> the row the next press would post | nil
 --   A.RepostNext(), A.Repost(row) -> ok, words   straight from a click or key press
 --       only. words is what this press said in chat, nil when it simply posted
 --   A.State() -> { confirm = bool, busy = bool, text }: what the next press does, in words
 --   A.Forget(row)   takes a row off the expired list
 --   A.Active() -> { { auctionID | nil (just posted), itemID, key, qty, each, endsAt, undercut = price | nil }, ... }
---   A.GetCounts() -> { active, worth, undercut, sold, soldValue (after the cut), expired, inBags }
+--   A.GetCounts() -> { active, worth, undercut, sold, soldValue (after the cut), expired, inBags,
+--       due = the part of soldValue whose letter wasn't read yet, checked = the game listed your
+--       auctions this session, checkedAt = when it last did | nil, compared = how many of those up
+--       were held against the prices of others, priced = how many of those up can be, as they
+--       have a price, undercutNames = up to three item names,
+--       undercutItems = how many different items }
+--   A.Ending(hours) -> { count, mine, first = seconds, by = { { charKey, name, isMe, count, first,
+--       itemID, at = when their list was read }, ... } }
+--       The auctions of every character on this market that end in the next `hours`, you first.
+--       itemID: the one that ends first. first is nil without any.
+--   A.Ended() -> { count, by = { { charKey, name, isMe, count, itemID }, ... } }
+--       What waits in their mail: auctions up when last seen whose time is over, expired ones
+--       and sales. Only a visit to that character's mailbox after the end clears one (its last
+--       visit: chars[key].mailAt); a sale's gold needs an hour to get there, so a visit before
+--       that hides it only until then. Dropped after 30 days, as the mail is gone by then.
 --   A.Find(auctionID) -> itemID, qty | nil
 -- Signal: AuctionsChanged when any of it changed.
 
@@ -63,6 +84,8 @@ local A, D, Data = ns.Auctions, ns.D, ns.Data
 
 local MAX_EXPIRED = 200       -- expired entries kept. The oldest guesses go first, then the oldest
 local EXPIRED_LIFE = 31 * 86400   -- the mail returns an item for 30 days
+local MAIL_LIFE = 30 * 86400  -- after that the mail is gone
+local GOLD_DELAY = 3600       -- a sale's gold is sent this long after it
 local END_SLACK = 120         -- seconds around an auction's end that count as its end
 local PRICE_FRESH = 110       -- seconds before we check a price again: just under D.Sell.FRESH
 local SCAN_NEWER = 30         -- seconds a scan must come after a search to count instead of it
@@ -77,6 +100,7 @@ local CHECK_GAP = 1.5         -- seconds between two price checks of our own
 local CHECK_MAX = 20          -- items checked on our own in a visit
 local ALERT_GAP = 30          -- seconds between two undercut lines
 local ALERT_NAMES = 3         -- items named in one
+local COUNT_NAMES = 3         -- undercut items named in A.GetCounts
 local RESULT_MAX = 100        -- search results read for one item
 
 local open = false            -- the auction house, in whichever window
@@ -85,6 +109,7 @@ local byID = {}               -- auctionID -> live row
 local expired = {}            -- the saved entries with status "expired"
 local loaded = false          -- expired was read from the saved list
 local cancelled, sold = {}, {}   -- auctionID -> GetTime() when it was
+local pulled = {}             -- auctionID -> the entry of an undercut auction you cancelled
 local ranOut = {}             -- auctionID -> true
 local errorAt = 0             -- GetTime() of the auction house's last refusal
 local listedAt                -- time() of the last whole list
@@ -92,12 +117,14 @@ local listedAt                -- time() of the last whole list
 -- with `at` and, for a post without an answer, `unsure` = its entry.
 local sent = {}
 -- Letters read: { kind, name, count, ends, at = first read, present, took, gone, used }.
--- kind: "expired", "sale", or "pending" for a sale whose gold comes with a later letter.
+-- kind: "expired", "removed" (cancelled, only while an entry may be waiting for one), "sale",
+-- or "pending" for a sale whose gold comes with a later letter.
 local mail = {}
 local mailCount               -- letters waiting at the last read
 local recordOf = {}           -- a letter of the last read -> its record in `mail`
 -- Sold auctions, for their sale letters: { id, itemID, key, qty, paid, at = when first
--- known, saved = its row in the saved list, before this session's first list }.
+-- known, seen = when it was last known to be up | nil, saved = its row in the saved list,
+-- before this session's first list }.
 local owed = {}
 
 local checked = {}            -- itemID -> { at, failed }: our own price checks
@@ -167,7 +194,8 @@ end
 local function savedList()
     local c = Data.Char(false)
     local a = c and c.auctions
-    return type(a) == "table" and type(a.list) == "table" and a.list or nil, a
+    if type(a) ~= "table" then return nil, nil end
+    return type(a.list) == "table" and a.list or nil, a
 end
 
 -- The posts of an entry that ended without an answer, from an earlier session.
@@ -182,15 +210,17 @@ local function restoreSent(e)
     end
 end
 
--- Notes a sold auction. r: its row, saved or from the list.
-local function owe(r, id, saved)
-    local s = { id = id, itemID = r.itemID, key = r.key, qty = r.qty, paid = r.paid, at = num(r.at) or time(), saved = saved }
+-- Notes a sold auction. r: its row, saved or from the list. seen: when it was last up, if
+-- the row doesn't say.
+local function owe(r, id, saved, seen)
+    local s = { id = id, itemID = r.itemID, key = r.key, qty = r.qty, paid = r.paid, at = num(r.at) or time(),
+        seen = num(r.seen) or seen, saved = saved }
     owed[#owed + 1] = s
     return s
 end
 
 local function load()
-    expired, loaded, owed = {}, true, {}
+    expired, loaded, owed, pulled = {}, true, {}, {}
     local list, a = savedList()
     local letters = a and a.letters
     if type(letters) == "table" and type(letters.list) == "table" then mail, mailCount = letters.list, num(letters.count) end
@@ -204,7 +234,7 @@ local function load()
             expired[#expired + 1] = e
             restoreSent(e)
         elseif type(e) == "table" and e.status == "sold" and num(e.itemID) and num(e.qty) then
-            owe(e, nil, e)
+            owe(e, nil, e).at = num(e.at) or num(a.at) or now
         end
     end
     for _, s in ipairs(a and type(a.owed) == "table" and a.owed or {}) do
@@ -224,7 +254,12 @@ local function owedFor(r)
             return s
         end
     end
-    return owe(r, r.auctionID)
+    local seen = listedAt
+    if not live then
+        local _, a = savedList()
+        seen = a and num(a.at)
+    end
+    return owe(r, r.auctionID, nil, seen)
 end
 
 -- What still waits for a sale letter and has no row in the list | nil.
@@ -234,7 +269,7 @@ local function owedToSave()
         local listed = s.saved
         if live then listed = s.id and byID[s.id] end
         if not s.paid and not listed and now - s.at <= EXPIRED_LIFE then
-            out[#out + 1] = { itemID = s.itemID, key = suffixKey(s), qty = s.qty, at = s.at }
+            out[#out + 1] = { itemID = s.itemID, key = suffixKey(s), qty = s.qty, at = s.at, seen = s.seen }
         end
     end
     return #out > 0 and out or nil
@@ -252,8 +287,9 @@ local function save()
     if live then
         for _, r in ipairs(live) do
             if not isCancelled(r.auctionID) then
+                local s = r.status == "sold" and owedFor(r)
                 list[#list + 1] = { itemID = r.itemID, qty = r.qty, buyout = r.each, status = r.status, endsAt = r.endsAt,
-                    key = suffixKey(r), paid = r.status == "sold" and owedFor(r).paid or nil }
+                    key = suffixKey(r), paid = s and s.paid or nil, at = s and s.at or nil, seen = s and s.seen or nil }
             end
         end
     else
@@ -284,11 +320,23 @@ local function addExpired(r, guess, seen)
         endsAt = r.endsAt and math.min(r.endsAt, time()), key = suffixKey(r),
         guess = guess or nil, waits = not guess or nil, seen = seen }
     expired[#expired + 1] = e
-    if #expired <= MAX_EXPIRED then return end
+    if #expired <= MAX_EXPIRED then return e end
     for i, old in ipairs(expired) do
-        if old.guess then return table.remove(expired, i) end
+        if old.guess then
+            table.remove(expired, i)
+            return e
+        end
     end
     table.remove(expired, 1)
+    return e
+end
+
+-- An auction you cancelled is listed for another try when it was undercut.
+local function pull(r)
+    if not r.undercut or pulled[r.auctionID] then return end
+    local e = addExpired(r, false, time())
+    e.cancelled, e.endsAt = true, time()
+    pulled[r.auctionID] = e
 end
 
 local function removeEntry(entry)
@@ -307,13 +355,15 @@ end
 -- tells | nil.
 local MAILED = "it's still in your mail"
 local MAY_HAVE_SOLD = "it may have sold: check your mail"
+local CANCELLED = "Cancelled, in your mail"
 local function awayWhy(e)
     local _, count, readAt, hidden = ns.Mail.Waiting()
-    if num(e.endsAt) and (not readAt or readAt < e.endsAt) then return e.guess and MAY_HAVE_SOLD or MAILED end
+    local why = e.guess and MAY_HAVE_SOLD or e.cancelled and CANCELLED or MAILED
+    if num(e.endsAt) and (not readAt or readAt < e.endsAt) then return why end
     -- Letters past the ones the mailbox shows: its own may be among them.
-    if hidden and (e.waits or e.guess) then return e.guess and MAY_HAVE_SOLD or MAILED end
+    if hidden and (e.waits or e.guess) then return why end
     -- The same number as then: no letter left since they were read.
-    if e.lies and e.lies == count then return MAILED end
+    if e.lies and e.lies == count then return e.cancelled and CANCELLED or MAILED end
     if e.pays and e.pays == count then return MAY_HAVE_SOLD end
 end
 
@@ -343,6 +393,9 @@ end
 -- What the mailbox says of the guesses
 ---------------------------------------------------------------------------
 
+-- The kind of letter an entry's item comes back with.
+local function returned(e) return e.cancelled and "removed" or "expired" end
+
 -- Keeps the list in bounds: letters that left go first, then those not shown.
 local function trimLetters()
     while #mail > MAX_LETTERS do
@@ -361,8 +414,10 @@ local function readLetters()
     local _, count, _, hidden = ns.Mail.Waiting()
     mailCount, recordOf = count, {}
     for _, m in ipairs(mail) do m.present = false end
+    local kinds = { sale = true, expired = true }
+    for _, e in ipairs(expired) do kinds[returned(e)] = true end
     for _, l in ipairs(ns.Mail.Letters()) do
-        if (l.kind == "sale" or l.kind == "expired") and l.item then
+        if kinds[l.kind] and l.item then
             local count, known = l.count or 1, nil
             -- A sale is announced first; its gold comes with a letter of its own later.
             local kind = l.inv and l.inv.type == "seller_temp_invoice" and "pending" or l.kind
@@ -420,21 +475,46 @@ local function namedIn(r)
     end
 end
 
+-- Those of the letters that make up n together | nil.
+local function makingUp(letters, n)
+    local by, sums = { [0] = true }, { 0 }   -- a sum -> the letter that reached it first
+    for _, m in ipairs(letters) do
+        for i = 1, #sums do
+            local sum = sums[i] + m.count
+            if sum <= n and not by[sum] then
+                by[sum] = m
+                sums[#sums + 1] = sum
+            end
+        end
+    end
+    if not by[n] then return nil end
+    local list = {}
+    while n > 0 do
+        list[#list + 1] = by[n]
+        n = n - by[n].count
+    end
+    return list
+end
+
 -- The letters of a kind that make up n of r: one with just that many, else smaller
 -- ones together -> list, how many they make up. r: an entry or a sold auction.
 -- free(m): it may be taken.
 local function lettersFor(kind, r, n, free)
     local named = namedIn(r)
-    local list, sum = {}, 0
+    local list, sum, all, total = {}, 0, {}, 0
     for _, m in ipairs(mail) do
         if m.kind == kind and free(m) and named(m.name) then
             if m.count == n then return { m }, n end
+            all[#all + 1], total = m, total + m.count
             if sum + m.count <= n then
                 list[#list + 1] = m
                 sum = sum + m.count
             end
         end
     end
+    -- Enough of them, but the first ones don't add up: others may.
+    local exact = sum < n and total >= n and makingUp(all, n)
+    if exact then return exact, n end
     return list, sum
 end
 
@@ -452,7 +532,9 @@ end
 -- A sale letter for the same item and amount means it sold, a returned one that it ran
 -- out; a returned one with fewer, that the rest sold. Each letter speaks for one entry,
 -- and not for one that was still up when the letter was read. Auctions known as sold
--- have the first claim to a sale letter. -> true when something changed.
+-- have the first claim to a sale letter. Several buyers of one auction make a letter each:
+-- those count together, once each letter that fits an auction whole has gone to it.
+-- -> true when something changed.
 local function settleGuesses()
     local done = false
     local function use(list)
@@ -473,16 +555,18 @@ local function settleGuesses()
         e.qty, e.guess, e.waits, done = qty, nil, nil, true
     end
 
+    local function pay(s)
+        s.paid, done = true, true
+        if s.saved then s.saved.paid = true end
+    end
+
     for _, s in ipairs(owed) do
-        if not s.paid and exact("sale", s, function(m) return not m.used end) then
-            s.paid, done = true, true
-            if s.saved then s.saved.paid = true end
-        end
+        if not s.paid and exact("sale", s, function(m) return not m.used end) then pay(s) end
     end
     for _, field in ipairs({ "waits", "guess" }) do
         for i = #expired, 1, -1 do
             local e = expired[i]
-            if e[field] and exact("expired", e, freeFor(e)) then cameBack(e, e.qty) end
+            if e[field] and exact(returned(e), e, freeFor(e)) then cameBack(e, e.qty) end
         end
     end
     for i = #expired, 1, -1 do
@@ -491,8 +575,8 @@ local function settleGuesses()
             local free, best = freeFor(e), nil
             local named = namedIn(e)
             for _, m in ipairs(mail) do
-                if m.kind == "expired" and free(m) and named(m.name) and m.count < e.qty
-                        and (not best or m.count > best.count) and not forAnother(e, m.count) then
+                if m.kind == returned(e) and free(m) and named(m.name) and m.count < e.qty
+                        and (not best or m.count > best.count) and (e.cancelled or not forAnother(e, m.count)) then
                     best = m
                 end
             end
@@ -500,6 +584,22 @@ local function settleGuesses()
                 use({ best })
                 use((lettersFor("sale", e, e.qty - best.count, free)))
                 cameBack(e, best.count)
+            end
+        end
+    end
+    for i = #expired, 1, -1 do
+        local e = expired[i]
+        if e.guess and exact("sale", e, freeFor(e)) then
+            table.remove(expired, i)
+            done = true
+        end
+    end
+    for _, s in ipairs(owed) do
+        if not s.paid then
+            local list, sum = lettersFor("sale", s, s.qty, freeFor(s))
+            if sum == s.qty then
+                use(list)
+                pay(s)
             end
         end
     end
@@ -524,7 +624,7 @@ local function placeLetters()
     local function free(m) return m.present and not taken[m] end
     local function lying(kind, r)
         local list, sum = lettersFor(kind, r, r.qty, free)
-        if sum ~= r.qty or kind == "expired" and #list ~= 1 then return nil end
+        if sum ~= r.qty or kind ~= "pending" and #list ~= 1 then return nil end
         for _, m in ipairs(list) do taken[m] = true end
         return mailCount
     end
@@ -533,19 +633,29 @@ local function placeLetters()
     end
     for i = #expired, 1, -1 do
         local e = expired[i]
-        e.lies = lying("expired", e)
+        e.lies = lying(returned(e), e)
         e.pays = e.guess and lying("pending", e) or nil
     end
 end
 
 -- After a list: with no entry left to settle, the letters taken before it are for none of
--- the auctions still up.
+-- the auctions still up. The first letters of a sale to several buyers wait for the rest.
 local function dropLetters()
     for _, e in ipairs(expired) do
         if e.guess or e.waits then return end
     end
+    local partOf = {}
+    for _, s in ipairs(owed) do
+        if not s.paid then partOf[#partOf + 1] = { named = namedIn(s), qty = s.qty, seen = num(s.seen) or 0 } end
+    end
+    local function isPart(m)
+        for _, p in ipairs(m.kind == "sale" and not m.used and partOf or {}) do
+            if m.count < p.qty and m.at >= p.seen and p.named(m.name) then return true end
+        end
+        return false
+    end
     for i = #mail, 1, -1 do
-        if mail[i].gone then table.remove(mail, i) end
+        if mail[i].gone and not isPart(mail[i]) then table.remove(mail, i) end
     end
 end
 
@@ -622,7 +732,7 @@ local function compareWithSaved(list, now)
                 break
             end
         end
-        if rest then known[rest] = true else owe(e) end
+        if rest then known[rest] = true else owe(e, nil, nil, a and num(a.at)) end
     end
     return known
 end
@@ -651,7 +761,7 @@ local function placeSent(list, now)
         if over and not p.unsure then addExpired(p, true, p.at) end
         if over and p.unsure and p.qty >= p.unsure.qty then
             local e = p.unsure
-            e.guess, e.waits, e.endsAt, e.seen = true, nil, math.min(p.endsAt, now), p.at
+            e.guess, e.waits, e.cancelled, e.endsAt, e.seen = true, nil, nil, math.min(p.endsAt, now), p.at
         end
         if over or p.unsure or now - p.at > SENT_WAIT then
             table.remove(sent, i)
@@ -670,13 +780,18 @@ local function onOwned()
     local now, new, known = time(), {}, {}
     for _, r in ipairs(list) do
         new[r.auctionID] = r
-        r.undercut = r.status == "active" and byID[r.auctionID] and byID[r.auctionID].undercut or nil
+        local was = r.status == "active" and byID[r.auctionID]
+        if was then r.undercut, r.compared = was.undercut, was.compared end
         if r.status == "sold" then
             owedFor(r)
         else
             -- Still up: the cancel was refused.
             local at, soldAt = cancelled[r.auctionID], sold[r.auctionID]
-            if at and (errorAt >= at or GetTime() - at > CANCEL_WAIT) then cancelled[r.auctionID] = nil end
+            if at and (errorAt >= at or GetTime() - at > CANCEL_WAIT) then
+                cancelled[r.auctionID] = nil
+                if pulled[r.auctionID] then removeEntry(pulled[r.auctionID]) end
+                pulled[r.auctionID] = nil
+            end
             if soldAt and GetTime() - soldAt > CANCEL_WAIT then sold[r.auctionID] = nil end
         end
     end
@@ -689,8 +804,10 @@ local function onOwned()
                     elseif sold[id] or old.endsAt then
                         owedFor(old)   -- gone before its end
                     end
+                elseif old.status == "active" and isCancelled(id) then
+                    pull(old)
                 end
-                cancelled[id], sold[id], ranOut[id] = nil, nil, nil
+                cancelled[id], sold[id], ranOut[id], pulled[id] = nil, nil, nil, nil
             end
         end
     else
@@ -736,7 +853,12 @@ ns.On("AUCTION_CANCELED", function(_, auctionID)
     if auctionID and byID[auctionID] and not cancelled[auctionID] then
         sold[auctionID] = GetTime()
     elseif next(cancelled) then
+        local one = auctionID and byID[auctionID]
+        for _, r in ipairs(one and { one } or live or {}) do
+            if isCancelled(r.auctionID) then pull(r) end
+        end
         save()
+        changed()
     end
 end, "your auctions")
 ns.On("AUCTION_HOUSE_AUCTIONS_EXPIRED", function(_, auctionID)
@@ -792,7 +914,7 @@ end
 
 local function rowOf(e)
     local row = look({ itemID = e.itemID, key = e.key, qty = e.qty, each = num(e.buyout), endsAt = num(e.endsAt),
-        guess = e.guess == true, unsure = isUnsure(e), entry = e })
+        guess = e.guess == true, unsure = isUnsure(e), cancelled = e.cancelled == true, entry = e })
     local key, have = lotOf(e)
     row.key, row.have, row.inBags, row.away = key or e.key, have or 0, key ~= nil, awayWhy(e)
     if key then
@@ -814,15 +936,26 @@ function A.Expired()
     table.sort(rows, function(a, b)
         if a.inBags ~= b.inBags then return a.inBags end
         if (a.held ~= nil) ~= (b.held ~= nil) then return a.held == nil end
+        if (a.ready == true) ~= (b.ready == true) then return a.ready == true end
         if a.name ~= b.name then return a.name < b.name end
         return a.at < b.at
     end)
     return rows
 end
 
+function A.ToRepost()
+    local out = {}
+    for _, row in ipairs(A.Expired()) do
+        if row.inBags and not row.held then out[#out + 1] = row end
+    end
+    return out
+end
+
 -- Why a press goes past this row | nil, and whether a new price check may change that.
 local function skipWhy(row)
-    if not row.inBags then return row.away or "it isn't in your bags" end
+    if not row.inBags then
+        return row.away == CANCELLED and "it was cancelled and is still in your mail" or row.away or "it isn't in your bags"
+    end
     if row.unsure then return "its last post had no answer, and your auctions haven't been read since" end
     local p, c = row.price, checked[row.itemID]
     if not p then return "its price couldn't be worked out" end
@@ -873,34 +1006,154 @@ function A.Forget(row)
     end
 end
 
+-- The price that undercuts an auction, while it is up.
+local function undercutNow(r)
+    return not isCancelled(r.auctionID) and not (num(r.endsAt) and r.endsAt <= time()) and r.undercut or nil
+end
+
 function A.Active()
     local out = {}
     for _, r in ipairs(live or savedList() or {}) do
-        if r.status == "active" then
+        if type(r) == "table" and r.status == "active" then
             out[#out + 1] = { auctionID = r.auctionID, itemID = r.itemID, key = r.key or tostring(r.itemID), qty = r.qty,
-                each = r.each or r.buyout, endsAt = r.endsAt, undercut = r.undercut }
+                each = r.each or r.buyout, endsAt = r.endsAt, undercut = undercutNow(r) }
         end
     end
     return out
 end
 
+-- Whether a sold auction's letter was read.
+local function isPaid(r)
+    if r.paid then return true end
+    for _, s in ipairs(r.auctionID and owed or {}) do
+        if s.id == r.auctionID then return s.paid == true end
+    end
+    return false
+end
+
 function A.GetCounts()
     if not loaded and Data.ready then load() end
-    local n = { active = 0, worth = 0, undercut = 0, sold = 0, soldValue = 0, expired = #expired, inBags = 0 }
+    local n = { active = 0, worth = 0, undercut = 0, sold = 0, soldValue = 0, due = 0, expired = #expired, inBags = 0,
+        checked = live ~= nil, checkedAt = live and listedAt or nil, compared = 0, priced = 0, undercutNames = {}, undercutItems = 0 }
+    local named = {}
     for _, r in ipairs(live or savedList() or {}) do
+        r = type(r) == "table" and r or {}   -- a damaged entry counts for nothing
         local each, qty = num(r.each or r.buyout) or 0, num(r.qty) or 0
         if r.status == "active" then
             n.active, n.worth = n.active + 1, n.worth + each * qty
-            if r.undercut then n.undercut = n.undercut + 1 end
+            if each > 0 then n.priced = n.priced + 1 end
+            if r.compared then n.compared = n.compared + 1 end
+            if undercutNow(r) then
+                n.undercut = n.undercut + 1
+                if not named[r.key] then
+                    named[r.key] = true
+                    n.undercutItems = n.undercutItems + 1
+                    if n.undercutItems <= COUNT_NAMES then
+                        n.undercutNames[n.undercutItems] = look({ itemID = r.itemID, key = r.key }).name
+                    end
+                end
+            end
         elseif r.status == "sold" then
-            n.sold = n.sold + 1
-            n.soldValue = n.soldValue + math.floor((r.total or each * qty) * (1 - Data.Cut()))
+            local value = math.floor((r.total or each * qty) * (1 - Data.Cut()))
+            n.sold, n.soldValue = n.sold + 1, n.soldValue + value
+            if not isPaid(r) then n.due = n.due + value end
         end
     end
     for _, e in ipairs(expired) do
         if lotOf(e) then n.inBags = n.inBags + 1 end
     end
     return n
+end
+
+-- A character's auctions, yours as the game last listed them -> list, when it was read, the
+-- saved table | nil.
+local function auctionsOf(e)
+    local a = e.c and e.c.auctions
+    a = type(a) == "table" and a or nil
+    if e.isMe and live then return live, listedAt, a end
+    return a and type(a.list) == "table" and a.list or {}, a and num(a.at), a
+end
+
+local function isUp(e, r)
+    return type(r) == "table" and r.status == "active" and num(r.endsAt) ~= nil and not (e.isMe and isCancelled(r.auctionID))
+end
+
+function A.Ending(hours)
+    local out, now = { count = 0, mine = 0, by = {} }, time()
+    local till = now + (num(hours) or 1) * 3600
+    for _, e in ipairs(Data.CharsOnMarket()) do
+        local list, at = auctionsOf(e)
+        local one = { charKey = e.charKey, name = e.name, isMe = e.isMe, count = 0, at = at }
+        for _, r in ipairs(list) do
+            if isUp(e, r) and r.endsAt > now and r.endsAt <= till then
+                one.count = one.count + 1
+                if not one.first or r.endsAt - now < one.first then one.first, one.itemID = r.endsAt - now, num(r.itemID) end
+            end
+        end
+        if one.count > 0 then
+            out.by[#out.by + 1] = one
+            out.count = out.count + one.count
+            if e.isMe then out.mine = one.count end
+            out.first = math.min(out.first or one.first, one.first)
+        end
+    end
+    return out
+end
+
+-- When a character last stood at a mailbox | nil: not known.
+local function lastVisit(e)
+    if e.isMe and ns.Mail.IsReady() then return time() end
+    local c = e.c or {}
+    local at, read = num(c.mailAt), type(c.mailWaiting) == "table" and num(c.mailWaiting.at) or nil
+    return at and read and math.max(at, read) or at or read
+end
+
+function A.Ended()
+    if not loaded and Data.ready then load() end
+    local out, now = { count = 0, by = {} }, time()
+    for _, e in ipairs(Data.CharsOnMarket()) do
+        local list, at, a = auctionsOf(e)
+        local visit = lastVisit(e)
+        local one = { charKey = e.charKey, name = e.name, isMe = e.isMe, count = 0 }
+        local function add(r)
+            one.count = one.count + 1
+            one.itemID = one.itemID or num(r.itemID)
+        end
+        local function waits(over, sure)
+            if now - over > MAIL_LIFE then return false end
+            return not visit or visit < over + (sure and 0 or END_SLACK)
+        end
+        local function ranOff(r)
+            if r.cancelled then return end
+            -- Without a guess or a wait its letter was seen.
+            if waits(num(r.endsAt) or at or now, not r.guess and not r.waits) then add(r) end
+        end
+        local function sale(s)
+            if s.paid then return end
+            local since = num(s.at) or at or now
+            -- After a visit that found the news of it, once the gold is there too.
+            if waits(since, true) or now >= since + GOLD_DELAY and waits(since + GOLD_DELAY) then add(s) end
+        end
+        local mine = e.isMe and loaded
+        for _, r in ipairs(list) do
+            if isUp(e, r) then
+                if r.endsAt <= now and waits(r.endsAt) then add(r) end
+            elseif type(r) == "table" and not mine then
+                if r.status == "expired" then ranOff(r) elseif r.status == "sold" then sale(r) end
+            end
+        end
+        for _, r in ipairs(mine and expired or {}) do
+            if not lotOf(r) then ranOff(r) end
+        end
+        for _, s in ipairs(mine and owed or a and type(a.owed) == "table" and a.owed or {}) do
+            if type(s) == "table" then sale(s) end
+        end
+        if one.count > 0 then
+            out.by[#out.by + 1] = one
+            out.count = out.count + one.count
+        end
+    end
+    return out
 end
 
 ---------------------------------------------------------------------------
@@ -969,7 +1222,7 @@ function A.PlanChecks()
     for _, e in ipairs(expired) do
         if lotOf(e) then plan(e.itemID) end
     end
-    if ns.Opt("alerts.undercut") ~= false then
+    if ns.Opt("alerts.undercut") ~= false or ns.Opt("todo.undercut") ~= false then
         for _, r in ipairs(live or {}) do
             if r.status == "active" and r.each then plan(r.itemID) end
         end
@@ -1127,7 +1380,8 @@ local function judge()
             local price = undercutOf(r, leeway, theirs)
             if price ~= nil then
                 moved = moved or (r.undercut or false) ~= price
-                r.undercut, judged[r.auctionID] = price or nil, true
+                moved = moved or not r.compared
+                r.undercut, r.compared, judged[r.auctionID] = price or nil, true, true
             end
             -- Again only when it got cheaper still.
             price = judged[r.auctionID] and r.undercut
@@ -1152,7 +1406,7 @@ function A.JudgeSoon()
 end
 
 ns.Listen("SettingsChanged", function(path)
-    if path ~= "alerts.undercut" then return end
+    if path ~= "alerts" and path ~= "alerts.undercut" and path ~= "todo" and path ~= "todo.undercut" then return end
     A.PlanChecks()
     A.JudgeSoon()
 end, "undercut setting")
@@ -1454,5 +1708,8 @@ ns.Probe.Register("auctions", function(add)
             row.guess and " (guess)" or "", row.have, tostring(row.now), tostring(row.hours), tostring(row.held))
     end
     if open then add("whole list read: %s", tostring(C_AuctionHouse.HasFullOwnedAuctionResults())) end
+    local soon, over = A.Ending(24), A.Ended()
+    add("ending within a day %d, ended %d on %d characters; compared %d, last read %s", soon.count, over.count, #over.by,
+        n.compared, n.checkedAt and date("%H:%M", n.checkedAt) or "never")
     add("price checks left: %d, leeway %d, %s", #toCheck, D.Post.Leeway(), A.State().text)
 end)

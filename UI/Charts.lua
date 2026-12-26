@@ -17,17 +17,21 @@
 --       right as given. up is drawn above the line, down below it; both are sizes, so
 --       down is positive. label (optional) is used instead of the date. Fields of your own
 --       (from, to, ...) stay on the bar that xText and onClick get, next to its day, up and
---       down.
+--       down. picked = true: a light band stands behind it, and it can always be clicked.
 --       opts.up, opts.down = { role = "GOOD", label = "Earned" }, { role = "BAD", label = "Spent" }
 --
 -- opts for both, given when the chart is made or with any Set (then kept):
 --   height   frame height (120), used when the chart is made; width: the same (else anchor it)
 --   empty    text shown without data ("No data yet")
+--   frame    true, bars only: without any amount the value lines and the days still show, with
+--            the empty text between them
+--   note     text in the middle of a line chart that has data; false takes it away
 --   format   fn(value) -> text for the values (default: money)
 --   xText    fn(day, bar | nil, full) -> text for the days (default: "Dec 10", "Today").
 --            full = true: for the readout, where there is room for more words than below
 --            the chart
 --   legend   true or false (default: shown from two named series)
+--   gap      least px between two value lines (32); more makes the chart calmer
 --   axis     false hides the value labels and their lines
 --   dates    false hides the day labels under the chart
 --   zero     true starts a line chart's scale at 0 (bars always do)
@@ -35,18 +39,23 @@
 --   onClick  fn(day) on a line chart, fn(day, bar) on bars: a left click on what the readout
 --            shows. The bar under the mouse lights up. A day with nothing on it can't be
 --            clicked. Without onClick, clicks go to what lies under the chart.
---   hint     the readout's last line ("Click to see these entries."), left out where a
---            click does nothing
+--   hint     the readout's last line ("Click to see its entries"), or fn(day, bar) -> text;
+--            left out where a click does nothing
 -- A chart draws from 100 to 460 px high and 300 to 930 wide: how many value lines and dates
 -- it shows follows its size and the text size, and no two labels touch.
 -- role: "accent", a name from API.Colors() ("LABEL", "GOOD", ...), or { r, g, b }.
 -- chart:Clear() empties it, chart:Redraw() draws again.
 --
 --   local list = Charts.HBars(parent, opts)     a row for each thing: words, a bar, an amount
---   list:Set(rows)   rows = { { label, value, text, tip, key }, ... }, as sorted by you.
+--   list:Set(rows, words)   rows = { { label, value, text, tip, key }, ... }, as sorted by you.
 --       text: the words on the right (default: value as gold). tip: another line for the
---       tooltip, which has the whole label and the share of the total. Your own fields stay.
---   opts = { role = "GOOD", row = 24, max = 8, onClick = fn(row), empty = "Nothing yet" }
+--       tooltip, which has the whole label and the share of the total. picked = true: the
+--       row has a wash of the accent. Without a value it is grey, and can't be clicked unless
+--       it is picked. Your own fields stay. words (optional): px the labels get at least,
+--       so that the bars of two lists begin at the same place.
+--   opts = { role = "GOOD", row = 24, max = 8, onClick = fn(row), empty = "Nothing yet", pad = 0 }
+--       empty: text or fn() -> text.
+--       pad: px kept free at both sides of the words; the light behind a row has them too.
 --       More rows than max: the last line says "and N more", its tooltip names them.
 --   list:Height() -> px. The frame sets its own height; anchor its top, left and right.
 --
@@ -61,8 +70,9 @@ local Charts, API, D, Data = ns.Charts, ns.API, ns.D, ns.Data
 local floor, max, min, abs = math.floor, math.max, math.min, math.abs
 
 local LEGEND_H, DATES_H, TOP_PAD = 18, 15, 6
-local TICK_GAP, TICKS = 34, 10           -- least room between two value lines; most steps between them
+local TICK_GAP, TICKS = 32, 10           -- least room between two value lines (opts.gap); most steps between them
 local DATE_ROOM, DATE_GAP = 120, 8       -- a line chart's room for each date; least gap between two dates
+local FRAME = 5000                       -- the value line an empty bar chart shows: 50 silver
 local MARK = 8                           -- the dot on a line under the mouse; the line ends half of it from the sides
 local BAR_W = 26                         -- widest bar; a high chart's bars may be wider
 local DASH, DASH_GAP = 5, 3
@@ -114,11 +124,13 @@ end
 
 local function valueText(s, v)
     if s.opts.format then return tostring(s.opts.format(v) or "") end
-    return D.Money(v)
+    return D.Money(v, { color = false })
 end
 
-local function axisText(s, v)
+-- step: from one value line to the next. A scale in gold starts at 0 gold, not 0 copper.
+local function axisText(s, v, step)
     if s.opts.format then return tostring(s.opts.format(v) or "") end
+    if v == 0 and step >= 10000 then return (D.Money(10000, { color = false }):gsub("1", "0", 1)) end
     return D.Money(v, { color = false })
 end
 
@@ -127,6 +139,7 @@ end
 ---------------------------------------------------------------------------
 
 local MAKE = {
+    pick = function(s) return s.plot:CreateTexture(nil, "BACKGROUND", nil, -2) end,
     grid = function(s) return s.plot:CreateTexture(nil, "BACKGROUND") end,
     area = function(s)
         local t = s.plot:CreateTexture(nil, "BORDER")
@@ -200,7 +213,7 @@ local function paintBox(box)
     box.edge:SetColorTexture(edge[1], edge[2], edge[3], 1)
 end
 
--- rows = { { role, label, value }, ... }; x: the guide's spot in the plot; clear: how
+-- rows = { { role, label, value }, ... }, the label in its role's color; x: the guide's spot in the plot; clear: how
 -- far to stay from it; hint: a last line, or nil.
 local function showBox(s, title, rows, x, clear, hint)
     local box = s.box
@@ -210,44 +223,41 @@ local function showBox(s, title, rows, x, clear, hint)
     end
     paintBox(box)
     box.title:SetText(title)
-    ink(box.title, "LABEL")
-    local width = box.title:GetUnboundedStringWidth()
+    ink(box.title, "TITLE")
+    local width, labels, values = box.title:GetUnboundedStringWidth(), 0, 0
     local pitch = max(15, math.ceil(s.small) + 3)
     local y = -(pitch + 7)
     for i, row in ipairs(rows) do
         local r = box.rows[i]
         if not r then
-            r = { mark = box:CreateTexture(nil, "ARTWORK"), label = newText(box, "small", "LEFT"),
-                  value = newText(box, "small", "RIGHT") }
-            r.mark:SetSize(7, 7)
-            r.mark:SetTexture(CIRCLE)
+            r = { label = newText(box, "small", "LEFT"), value = newText(box, "small", "LEFT") }
             box.rows[i] = r
         end
-        local mid = y - floor(pitch / 2)
-        r.mark:SetPoint("LEFT", box, "TOPLEFT", 8, mid)
-        r.label:SetPoint("LEFT", box, "TOPLEFT", 20, mid)
-        r.value:SetPoint("RIGHT", box, "TOPRIGHT", -8, mid)
-        r.mark:SetVertexColor(colorOf(row.role))
+        r.mid = y - floor(pitch / 2)
+        r.label:SetPoint("LEFT", box, "TOPLEFT", 8, r.mid)
         r.label:SetText(row.label)
-        ink(r.label, "TEXT")
+        ink(r.label, row.role)
         r.value:SetText(row.value)
         ink(r.value, "VALUE")
-        r.mark:Show()
         r.label:Show()
         r.value:Show()
-        width = max(width, 12 + r.label:GetUnboundedStringWidth() + 14 + r.value:GetUnboundedStringWidth())
+        labels = max(labels, r.label:GetUnboundedStringWidth())
+        values = max(values, r.value:GetUnboundedStringWidth())
         y = y - pitch
     end
+    for i = 1, #rows do
+        box.rows[i].value:SetPoint("LEFT", box, "TOPLEFT", 8 + math.ceil(labels) + 8, box.rows[i].mid)
+    end
+    if #rows > 0 then width = max(width, labels + 8 + values) end
     for i = #rows + 1, #box.rows do
         local r = box.rows[i]
-        r.mark:Hide()
         r.label:Hide()
         r.value:Hide()
     end
     box.hint:SetShown(hint ~= nil)
     if hint then
         box.hint:SetText(hint)
-        ink(box.hint, "LABEL")
+        ink(box.hint, "OFF")
         box.hint:SetPoint("LEFT", box, "TOPLEFT", 8, y - floor(pitch / 2))
         width = max(width, box.hint:GetUnboundedStringWidth())
         y = y - pitch
@@ -298,6 +308,12 @@ end
 -- What both charts share
 ---------------------------------------------------------------------------
 
+local function hintText(s, day, bar)
+    local hint = s.opts.hint
+    if type(hint) == "function" then hint = hint(day, bar) end
+    return hint and tostring(hint) or nil
+end
+
 local function setOpts(s, opts)
     if type(opts) ~= "table" then return end
     for k, v in pairs(opts) do s.opts[k] = v end
@@ -322,7 +338,6 @@ local function newChart(parent, opts, draw)
     s.guide:Hide()
     s.empty = newText(c, "small", "CENTER")
     s.empty:SetWordWrap(true)
-    s.empty:SetPoint("CENTER", c, "CENTER", 0, 0)
     s.empty:Hide()
 
     local update = ns.Guard(function() follow(s) end, "chart readout")
@@ -437,12 +452,23 @@ end
 local function snap(s, v) return PixelUtil.GetNearestPixelSize(v, s.scale) end
 local function pixels(s, n) return PixelUtil.GetNearestPixelSize(n, s.scale, n) end
 
-local function showEmpty(s)
-    layoutLegend(s, {})
-    s.empty:SetText(s.opts.empty or "No data yet")
-    s.empty:SetWidth(max(1, s.W - 8))
+-- A sentence in the middle, or with its middle y px up the plot.
+local function say(s, text, y)
+    s.empty:SetText(text)
+    s.empty:SetWidth(max(1, (y and s.PW or s.W) - 8))
+    s.empty:ClearAllPoints()
+    if y then
+        s.empty:SetPoint("CENTER", s.plot, "BOTTOM", 0, y)
+    else
+        s.empty:SetPoint("CENTER", s.frame, "CENTER", 0, 0)
+    end
     ink(s.empty, "LABEL")
     s.empty:Show()
+end
+
+local function showEmpty(s)
+    layoutLegend(s, {})
+    say(s, s.opts.empty or "No data yet")
     hideRest(s)
 end
 
@@ -457,7 +483,7 @@ local function layoutPlot(s, lo, hi, legendH)
 
     local labels, left = {}, 0
     if s.opts.axis ~= false then
-        local gap = max(TICK_GAP, s.tiny * 2 + 8, s.PH / TICKS)
+        local gap = max(s.opts.gap or TICK_GAP, s.tiny * 2 + 8, s.PH / TICKS)
         local step = niceStep((hi - lo) / max(1, floor(s.PH / gap + 0.001)))
         -- One line says nothing about the scale. Where a round step is too coarse for a
         -- second one, take as many of a finer step as the text is high.
@@ -470,7 +496,7 @@ local function layoutPlot(s, lo, hi, legendH)
         local v = math.ceil(lo / step) * step
         while v <= hi and #labels < 12 do
             local fs = take(s, "value")
-            fs:SetText(axisText(s, v))
+            fs:SetText(axisText(s, v, step))
             ink(fs, "LABEL")
             labels[#labels + 1] = { fs = fs, v = v }
             left = max(left, fs:GetUnboundedStringWidth())
@@ -685,16 +711,18 @@ local function drawLine(s)
     end
 
     if s.opts.dates ~= false then
-        -- The newest and the oldest day, then as many whole steps between as have room.
+        -- The newest and the oldest day, then as many whole steps between as have room,
+        -- none of them right beside the oldest.
         s.dates = {}
         local wide = placeDate(s, xText(s, last), X(last))
         if first < last then
             wide = max(wide, (placeDate(s, xText(s, first), 0)))
             local steps = max(1, floor(s.PW / max(DATE_ROOM, wide + 24)))
             local step = max(1, math.ceil((last - first) / steps))
-            for day = last - step, first + 1, -step do placeDate(s, xText(s, day), X(day)) end
+            for day = last - step, first + math.ceil(step / 2), -step do placeDate(s, xText(s, day), X(day)) end
         end
     end
+    if s.opts.note then say(s, s.opts.note, s.PH / 2) end
     hideRest(s)
 
     s.nearest = function(cx)
@@ -725,7 +753,7 @@ local function drawLine(s)
             end
             rows[k] = { role = e.role, label = tostring(e.label or ""), value = v and valueText(s, v) or "-" }
         end
-        showBox(s, xText(s, day, nil, true), rows, x, 10, (any or not s.opts.onClick) and s.opts.hint or nil)
+        showBox(s, xText(s, day, nil, true), rows, x, 10, (any or not s.opts.onClick) and hintText(s, day) or nil)
         if s.opts.onHover then s.opts.onHover(day) end
     end
 end
@@ -747,7 +775,7 @@ end
 -- Bar chart
 ---------------------------------------------------------------------------
 
-local function hasAmount(b) return (b.up or 0) > 0 or (b.down or 0) > 0 end
+local function clickable(b) return b.picked or (b.up or 0) > 0 or (b.down or 0) > 0 end
 
 local function drawBars(s)
     if not begin(s) then return end
@@ -759,12 +787,15 @@ local function drawBars(s)
     for _, b in ipairs(bars) do
         upMax, downMax = max(upMax, b.up or 0), max(downMax, b.down or 0)
     end
-    if upMax <= 0 and downMax <= 0 then return showEmpty(s) end
+    local none = upMax <= 0 and downMax <= 0
+    if none and not (s.opts.frame and n > 0) then return showEmpty(s) end
 
     local entries = { up }
     if s.opts.down or downMax > 0 then entries[2] = down end
     -- One scale both ways: the same amount is the same height up or down.
-    local Y = layoutPlot(s, -downMax * 1.05, upMax * 1.05, layoutLegend(s, entries))
+    local lo, hi = -downMax * 1.05, upMax * 1.05
+    if none then lo, hi = -FRAME * 0.4, FRAME * 1.2 end
+    local Y = layoutPlot(s, lo, hi, layoutLegend(s, entries))
     local base = snap(s, Y(0))
     local slot = s.PW / n
     local wide = max(pixels(s, 1), snap(s, min(BAR_W + max(0, s.PH - 200) * 0.1, slot * 0.7)))
@@ -785,6 +816,17 @@ local function drawBars(s)
         if b.up and b.up > 0 then bar(i, upColor, b.up) end
         if b.down and b.down > 0 then bar(i, downColor, b.down, true) end
     end
+    for i, b in ipairs(bars) do
+        if b.picked then
+            local t = take(s, "pick")
+            local from, to = snap(s, (i - 1) * slot), snap(s, i * slot)
+            t:SetColorTexture(1, 1, 1, 0.09)
+            t:ClearAllPoints()
+            t:SetPoint("BOTTOMLEFT", s.plot, "BOTTOMLEFT", from, 0)
+            t:SetSize(max(pixels(s, 1), to - from), s.PH)
+        end
+    end
+    if none then say(s, s.opts.empty or "No data yet", (Y(0) + Y(FRAME)) / 2) end
     if s.opts.axis == false then
         local line = take(s, "grid")
         local r, g, b = colorOf("LABEL")
@@ -816,11 +858,11 @@ local function drawBars(s)
 
     s.nearest = function(cx) return max(1, min(n, floor(cx / slot) + 1)) end
     s.click = function(i)
-        if hasAmount(bars[i]) then s.opts.onClick(bars[i].day, bars[i]) end
+        if clickable(bars[i]) then s.opts.onClick(bars[i].day, bars[i]) end
     end
     s.hover = function(i)
         local b = bars[i]
-        local open = s.opts.onClick and hasAmount(b)
+        local open = s.opts.onClick and clickable(b)
         unlight(s)
         if open then
             s.guide:Hide()
@@ -833,7 +875,7 @@ local function drawBars(s)
             s.band:SetSize(min(w, s.PW), s.PH)
             s.band:Show()
             s.lit = drawn[i]
-            for _, t in ipairs(s.lit) do
+            for _, t in ipairs(s.lit or {}) do
                 t.tex:SetColorTexture(t.r + (1 - t.r) * 0.35, t.g + (1 - t.g) * 0.35, t.b + (1 - t.b) * 0.35, 1)
             end
         else
@@ -844,7 +886,7 @@ local function drawBars(s)
             rows[2] = { role = down.role or "BAD", label = down.label or "Out", value = b.down and valueText(s, b.down) or "-" }
         end
         showBox(s, xText(s, b.day, b, true), rows, center(i), max(10, wide / 2 + 6),
-            (open or not s.opts.onClick) and s.opts.hint or nil)
+            (open or not s.opts.onClick) and hintText(s, b.day, b) or nil)
         if s.opts.onHover then s.opts.onHover(b.day) end
     end
 end
@@ -877,10 +919,27 @@ end
 
 local lists = setmetatable({}, { __mode = "k" })   -- every one, for repaints
 local ROW_GAP, BAR_H, MIN_BAR = 10, 8, 24
+local PICKED, PICKED_OVER = 0.18, 0.28              -- how strong the accent is behind a picked row
 
 local function rowValue(r)
     if r.text ~= nil then return tostring(r.text) end
     return valid(r.value) and D.Money(r.value) or "-"
+end
+
+local function some(r) return r ~= nil and valid(r.value) and r.value > 0 end
+
+local function rowOpen(s, r) return s.opts.onClick ~= nil and r ~= nil and (r.picked or some(r)) end
+
+-- The light behind a row: the accent on a picked one, a grey under the mouse.
+local function light(b, over)
+    local r = b.data
+    if r and r.picked then
+        API.PaintAccent(b.lit, over and PICKED_OVER or PICKED)
+    elseif over then
+        local lr, lg, lb = colorOf("LABEL")
+        b.lit:SetVertexColor(lr, lg, lb, 0.10)
+    end
+    b.lit:SetShown(r ~= nil and (r.picked or over and rowOpen(b.list, r)) and true or false)
 end
 
 local function showRowTip(b)
@@ -909,7 +968,7 @@ local function showRowTip(b)
 end
 
 local function hideRowTip(b)
-    b.lit:Hide()
+    light(b, false)
     if GameTooltip:IsOwned(b) then GameTooltip:Hide() end
 end
 
@@ -920,23 +979,24 @@ local function makeRow(s, i)
     b:SetPoint("TOPLEFT", s.frame, "TOPLEFT", 0, -(i - 1) * s.rowH)
     b:SetPoint("RIGHT", s.frame, "RIGHT", 0, 0)
     b.lit = b:CreateTexture(nil, "BACKGROUND")
+    b.lit:SetTexture("Interface\\Buttons\\WHITE8X8")
     b.lit:SetAllPoints(b)
     b.lit:Hide()
     b.label = newText(b, "small", "LEFT")
-    b.label:SetPoint("LEFT", b, "LEFT", 0, 0)
+    b.label:SetPoint("LEFT", b, "LEFT", s.pad, 0)
     b.value = newText(b, "small", "RIGHT")
-    b.value:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+    b.value:SetPoint("RIGHT", b, "RIGHT", -s.pad, 0)
     b.track = b:CreateTexture(nil, "ARTWORK", nil, 0)
     b.bar = b:CreateTexture(nil, "ARTWORK", nil, 1)
     b.bar:SetPoint("LEFT", b.track, "LEFT", 0, 0)
     b:SetScript("OnEnter", ns.Guard(function(self)
-        if s.opts.onClick and not self.rest then self.lit:Show() end
+        light(self, true)
         showRowTip(self)
     end, "bar list tooltip"))
     b:SetScript("OnLeave", ns.Guard(hideRowTip, "bar list tooltip"))
     b:SetScript("OnHide", ns.Guard(hideRowTip, "bar list tooltip"))
     b:SetScript("OnClick", ns.Guard(function(self)
-        if s.opts.onClick and self.data then s.opts.onClick(self.data) end
+        if rowOpen(s, self.data) then s.opts.onClick(self.data) end
     end, "bar list click"))
     s.lines[i] = b
     return b
@@ -944,13 +1004,15 @@ end
 
 local function drawList(s)
     local W, n = s.frame:GetWidth(), #s.rows
+    if valid(W) then W = W - 2 * s.pad end
     local cut = n > s.max
     local whole = cut and s.max - 1 or n   -- rows with a bar; a cut list ends on "and N more"
     s.empty:SetShown(n == 0)
-    s.empty:SetText(s.opts.empty or "Nothing yet")
+    local words = s.opts.empty
+    s.empty:SetText(type(words) == "function" and words() or words or "Nothing yet")
     ink(s.empty, "LABEL")
 
-    local labelW, valueW, top = 0, 0, 0
+    local labelW, valueW, top = s.words, 0, 0
     s.total = 0
     for i, r in ipairs(s.rows) do
         if valid(r.value) and r.value > 0 then
@@ -964,8 +1026,8 @@ local function drawList(s)
         b.data = not b.rest and r or nil
         b.label:SetText(b.rest and ("and " .. (n - whole) .. " more") or tostring(r.label or ""))
         b.value:SetText(b.rest and "" or rowValue(r))
-        ink(b.label, b.rest and "LABEL" or "TEXT")
-        ink(b.value, valid(r.value) and r.value > 0 and "VALUE" or "LABEL")
+        ink(b.label, b.rest and "LABEL" or some(r) and "TEXT" or "OFF")
+        ink(b.value, some(r) and "VALUE" or "OFF")
         if not b.rest then
             labelW = max(labelW, math.ceil(b.label:GetUnboundedStringWidth()) + 1)
             valueW = max(valueW, math.ceil(b.value:GetUnboundedStringWidth()) + 1)
@@ -990,12 +1052,12 @@ local function drawList(s)
     for i = 1, cut and whole + 1 or whole do
         local b = s.lines[i]
         local value = b.data and b.data.value
-        b.lit:SetColorTexture(lr, lg, lb, 0.10)
+        light(b, b:IsMouseOver())
         b.label:SetWidth(b.rest and W or labelW)
         b.track:SetShown(bars and not b.rest)
         b.track:SetColorTexture(lr, lg, lb, 0.12)
         b.track:ClearAllPoints()
-        b.track:SetPoint("LEFT", b, "LEFT", labelW + ROW_GAP, 0)
+        b.track:SetPoint("LEFT", b, "LEFT", s.pad + labelW + ROW_GAP, 0)
         b.track:SetSize(max(1, room), BAR_H)
         local on = bars and valid(value) and value > 0
         b.bar:SetShown(on and true or false)
@@ -1008,13 +1070,14 @@ end
 
 function Charts.HBars(parent, opts)
     local c = CreateFrame("Frame", nil, parent)
-    local s = { frame = c, opts = type(opts) == "table" and opts or {}, rows = {}, lines = {}, total = 0 }
+    local s = { frame = c, opts = type(opts) == "table" and opts or {}, rows = {}, lines = {}, total = 0, words = 0 }
     s.rowH = s.opts.row or 24
     s.max = max(2, s.opts.max or 8)
+    s.pad = s.opts.pad or 0
     s.empty = newText(c, "small", "LEFT")
     s.empty:SetWordWrap(true)
-    s.empty:SetPoint("TOPLEFT", c, "TOPLEFT", 0, -5)
-    s.empty:SetPoint("RIGHT", c, "RIGHT", 0, 0)
+    s.empty:SetPoint("TOPLEFT", c, "TOPLEFT", s.pad, -5)
+    s.empty:SetPoint("RIGHT", c, "RIGHT", -s.pad, 0)
     s.draw = function()
         drawList(s)
         c:SetHeight(c:Height())
@@ -1031,7 +1094,8 @@ function Charts.HBars(parent, opts)
         if n > 0 then return n * s.rowH end
         return max(s.rowH, math.ceil(s.empty:GetStringHeight() or 0) + 10)
     end
-    function c:Set(rows)
+    function c:Set(rows, words)
+        s.words = valid(words) and words or 0
         s.rows = {}
         for _, r in ipairs(type(rows) == "table" and rows or {}) do
             if type(r) == "table" then s.rows[#s.rows + 1] = r end

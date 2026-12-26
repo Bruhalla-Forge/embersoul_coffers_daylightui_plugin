@@ -1,15 +1,15 @@
 -- EmberSoul Coffers: the List view of the Ledger page (GPL-3.0, see Core.lua).
 --
--- Every coin that came or went: bars by day, totals by source or by zone, and the
--- entries. A click on a source or zone shows only its entries, a click on an entry
--- with an item opens that item's prices, a right-click has the rest: follow the item,
--- move the entry to another source, give it a note.
+-- Every coin that came or went: bars by day, the entries, and at the right the totals by
+-- source or by zone. A click on a bar shows only its days, a click on a source or zone only
+-- its entries, a click on an entry with an item opens that item's prices. A right-click has
+-- the rest: put the item on your own list (Items), move the entry to another source, give it a note.
 --
--- The bars and totals follow the chips at the top of the page. The search box and the
--- smallest amount only hide entries, and the bottom line says how many. Small loot of
--- one character, hour and zone is one line that opens up. Archived entries are loaded
--- by the last line of the list. Also the box with the entries as text to copy, and the
--- box for a note.
+-- The bars keep the whole range and light the picked days; the entries and the totals are of
+-- those days. The search box and the smallest amount only hide entries, and the bottom line
+-- says how many are left. Small loot of one character, hour and zone is one line that opens
+-- up. Archived entries are loaded by the link in the bottom line. Also the boxes for a note
+-- and with the entries as text to copy.
 
 local ADDON, ns = ...
 if ns.idle then return end
@@ -20,14 +20,12 @@ local Kit = LP.Kit
 local ink, newText = Kit.Ink, Kit.Text
 
 local EDGE = LP.EDGE
-local SIDE_W = 280             -- the totals' column
-local SIDE_TOP = 32            -- the two chips over the totals
-local CHART_H = 118
-local TOOLS_Y = CHART_H + 8    -- the search box and its chips
-local TABLE_Y = TOOLS_Y + 32
-local SEARCH_W, SEARCH_LEAST = 240, 120
+local CHART_H = 121
+local TABLE_Y, TAGS_Y = 126, 127   -- the table's heading, and above it the names of what is picked
+local SEARCH_Y, SPLIT_Y, TOTALS_Y = 1, 36, 72   -- the right column: the search, its dropdown, the totals
 local ROW_H = 28
 local BAR_ROW = 24
+local OUT = 4                  -- a picked row's light reaches this far out
 local INDENT = 12              -- how far the entries of an opened group are set in
 local SIGN_W = 14              -- the plus or minus of a group
 local MOST_BARS = 92           -- more days than this: a bar stands for a week or more
@@ -39,9 +37,11 @@ local MONEY = { sign = true, pad = true }
 local SEP = "  \194\183  "
 
 -- What the smallest amount can be, in copper.
-local LEAST = { 0, 10, 100, 1000, 10000, 100000 }
-local LEAST_TEXT = { [0] = "Any amount", [10] = "10 copper", [100] = "1 silver", [1000] = "10 silver",
-    [10000] = "1 gold", [100000] = "10 gold" }
+local LEAST = { { 0, "Any" }, { 1000, "10 silver" }, { 10000, "1 gold" }, { 100000, "10 gold" }, { 1000000, "100 gold" },
+    { 10000000, "1,000 gold" } }
+-- What gold mostly comes from and goes to: listed in grey while a side has nothing.
+local USUAL = { ["in"] = { "ahSale", "vendorSale", "loot", "quest", "mailPlayer" },
+    out = { "ahBuy", "repair", "ahDeposit", "travel", "training" } }
 
 local NOT_RECORDED = "Entries from before zones were recorded, and gold that came or went while Coffers wasn't watching."
 
@@ -58,8 +58,8 @@ local function guard(fn, where) return ns.Guard(fn, "ledger list " .. where) end
 ---------------------------------------------------------------------------
 
 local function paintBars()
-    local points = Ledger.DayPoints(state.char, LP.Range() or Maths.Days(state.char, nil), LP.Filter())
-    local per = 1
+    local points = Ledger.DayPoints(state.char, LP.Whole() or Maths.Days(state.char, nil), LP.Filter())
+    local per, span = 1, state.span
     if #points > MOST_BARS then per = math.ceil(#points / MOST_BARS / 7) * 7 end
     local bars = {}
     -- Counted back from the last day, so only the oldest bar can be short of days.
@@ -67,12 +67,26 @@ local function paintBars()
         local first = math.max(1, last - per + 1)
         local inn, out = 0, 0
         for i = first, last do inn, out = inn + points[i].inn, out + points[i].out end
-        table.insert(bars, 1, { points[first].x, state.show ~= "out" and inn or nil, state.show ~= "in" and out or nil })
+        local from, to = points[first].x, points[last].x
+        table.insert(bars, 1, { from, state.show ~= "out" and inn or nil, state.show ~= "in" and out or nil, from = from, to = to,
+            picked = span ~= nil and from <= span.to and to >= span.from })
     end
-    V.chart:Set(bars)
-    V.per:SetText(per == 1 and "" or per == 7 and "Each bar is one week, starting on the date shown"
-        or "Each bar is " .. per / 7 .. " weeks, starting on the date shown")
-    ink(V.per, "LABEL")
+    V.per = per
+    V.chart:Set(bars, { empty = per == 1 and "One bar for each day" or "One bar for " .. (per == 7 and "each week" or "every " .. per / 7 .. " weeks") })
+end
+
+local function isLit(bar)
+    local span = state.span
+    return bar.picked and span and bar.from <= span.from and bar.to >= span.to
+end
+
+local function barHint(_, bar)
+    if isLit(bar) then return "Click to show everything again" end
+    return V.per == 1 and "Click to see its entries" or "Click to see the entries of these days"
+end
+
+local function pickBar(_, bar)
+    LP.Set({ span = not isLit(bar) and { from = bar.from, to = bar.to } or false })
 end
 
 ---------------------------------------------------------------------------
@@ -86,17 +100,38 @@ local function isPicked(key)
     return only.source == key
 end
 
+-- A heading as wide as the words of the rows under it.
+local function makeHead(parent)
+    local f = CreateFrame("Frame", nil, parent)
+    f.head = Kit.Section(f)
+    f.head:SetPoint("TOPLEFT", f, "TOPLEFT", OUT, 0)
+    f.head:SetPoint("TOPRIGHT", f, "TOPRIGHT", -OUT, 0)
+    -- The game draws the 2nd and 3rd coin 0.3 of the text size wider each than it says; past
+    -- the heading there are 6 px before the edge that cuts.
+    function f.Fit()
+        local _, size = f.head.value:GetFont()
+        f.head.value:SetPoint("BOTTOMRIGHT", f.head, "BOTTOMRIGHT", -math.max(0, math.ceil(0.6 * (size or 12) - 6)), 4)
+    end
+    return f
+end
+
 local function makeList(role, empty)
     return function(parent)
-        return Charts.HBars(parent, { role = role, row = BAR_ROW, max = 40, empty = empty,
+        return Charts.HBars(parent, { role = role, row = BAR_ROW, max = 40, pad = OUT, empty = empty,
             onClick = guard(function(row)
-                if isPicked(row.key) then return LP.Set({ only = false }) end
+                if row.picked then return LP.Set({ only = false }) end
                 LP.Set({ only = V.by == "zone" and { zone = row.key } or { source = row.key } })
             end, "source") })
     end
 end
-local makeIn = makeList("GOOD", "Nothing earned in this range yet.")
-local makeOut = makeList("BAD", "Nothing spent in this range yet.")
+local makeIn = makeList("GOOD", function()
+    local only = state.only
+    return "No gold earned" .. (only and only.zone and " in this zone" or only and only.source and " from this source" or " yet") .. "."
+end)
+local makeOut = makeList("BAD", function()
+    local only = state.only
+    return "No gold spent" .. (only and only.zone and " in this zone" or only and only.source and " on this" or " yet") .. "."
+end)
 
 -- What a list shows -> rows, their sum. The sources of a picked zone and the zones of a
 -- picked source are only that one's; what is picked in the list itself leaves out nothing,
@@ -104,7 +139,20 @@ local makeOut = makeList("BAD", "Nothing spent in this range yet.")
 local function amounts(dir)
     local zones, only = V.by == "zone", state.only
     if not zones and not (only and only.zone) then
-        return Maths.Sources(state.char, LP.Range(), dir, { all = true })
+        local rows, total = Maths.Sources(state.char, LP.Range(), dir, { all = true })
+        if total <= 0 then
+            rows, total = {}, 0
+            for i, key in ipairs(USUAL[dir]) do rows[i] = { key = key, value = 0, label = Ledger.SourceLabel(key) } end
+        end
+        local ever
+        for _, r in ipairs(rows) do
+            if r.value <= 0 then
+                ever = ever or Ledger.Totals(state.char, nil).bySource
+                local e = ever[r.key]
+                r.text = e and (dir == "in" and e.inn or e.out) > 0 and "none" or "none yet"
+            end
+        end
+        return rows, total
     end
     local filter = only and (zones and only.source or not zones and { zone = only.zone }) or nil
     local t = Ledger.Totals(state.char, LP.Range(), filter)
@@ -125,10 +173,14 @@ local function amounts(dir)
     return rows, total
 end
 
+-- Silver always shows, copper only below one gold; the tooltip has all of it.
+local function rowMoney(copper)
+    return D.Money(copper >= 10000 and copper - copper % 100 or copper, { pad = true, color = false })
+end
+
 local function paintTotals()
     local zones = V.by == "zone"
-    V.split.Pick(V.by)
-    V.split.Lay(0, 0)
+    V.split.Paint()
     local every = zones and "Click to show every zone again." or "Click to show every source again."
     -- A source and a zone can't be picked together: the click lets the other one go.
     local only = state.only
@@ -138,21 +190,31 @@ local function paintTotals()
     local s = V.stack
     local at = s:Scrolled()
     s:Begin()
-    for _, side in ipairs({ { "in", zones and "Earned in" or "Earned from", makeIn },
-            { "out", zones and "Spent in" or "Spent on", makeOut } }) do
-        local rows, total = amounts(side[1])
-        s:Section(side[2], { value = D.Money(total) })
+    local sides, wide = { { "in", zones and "Earned in" or "Earned from", makeIn },
+        { "out", zones and "Spent in" or "Spent on", makeOut } }, 0
+    for _, side in ipairs(sides) do
+        side.rows, side.total = amounts(side[1])
+        for _, r in ipairs(side.rows) do wide = math.max(wide, Kit.Wide(zones and r.label or Kit.Source(r.key))) end
+    end
+    for _, side in ipairs(sides) do
+        local rows, total = side.rows, side.total
+        local head = s:Piece("head", makeHead, 22, 18)
+        head.head.Put(side[2], total > 0 and D.Money(total, { pad = true, color = false }) or nil, { ink = "VALUE" })
+        head.Fit()
         for _, r in ipairs(rows) do
             local short = zones and r.label or Kit.Source(r.key)
+            r.picked = isPicked(r.key)
             r.tip = (short ~= r.label and r.label .. ". " or "") .. (r.key == "" and NOT_RECORDED .. " " or "")
                 .. (r.value > 0 and "Exactly " .. D.Money(r.value) .. ". " or "")
-                .. (isPicked(r.key) and every or these)
+                .. (r.picked and every or r.value > 0 and these or "")
             r.label = short
-            if r.value > 0 then r.text = Kit.Short(r.value) end
+            if r.value > 0 then r.text = rowMoney(r.value) end
         end
         local h = math.max(1, #rows) * BAR_ROW
-        local list = s:Piece(side[1], side[3], h)
-        list:Set(rows)
+        local list = s:Piece(side[1], side[3], h, 4)
+        head:SetWidth(LP.RIGHT + 2 * OUT)      -- the whole column: the light keeps the coins off its edge
+        list:SetWidth(LP.RIGHT + 2 * OUT)
+        list:Set(rows, wide)
         s:Gap(math.max(0, list:Height() - h))   -- the empty text on two lines
     end
     s:End()
@@ -183,8 +245,8 @@ end
 local asked = {}   -- items whose names were asked for
 
 -- A test for Ledger.Entries, or nil when everything passes. count(copper), if given,
--- gets every entry's amount.
-local function tester(count)
+-- gets every entry's amount, and found(copper, source) those of the entries that pass.
+local function tester(count, found)
     local least, want = state.least, fold(cleanSearch(state.search))
     if least <= 0 and want == "" and not count then return nil end
     local hits, names, asks = {}, {}, 0
@@ -213,9 +275,11 @@ local function tester(count)
         return hit
     end
     return function(x)
-        if count then count(x.copper) end
+        if count then count(x.copper, x.source) end
         if least > 0 and math.abs(x.copper) < least then return false end
-        return want == "" or x.itemID and named(x.itemID) or has(x.detail) or has(x.note) or has(x.zone)
+        local hit = want == "" or x.itemID and named(x.itemID) or has(x.detail) or has(x.note) or has(x.zone)
+        if hit and found then found(x.copper, x.source) end
+        return hit
     end
 end
 
@@ -226,28 +290,40 @@ local function runSearch()
 end
 
 local function typed(text, byPlayer)
-    if not V.typing and cleanSearch(text) == LP.State().search then return end   -- put there by paintTools
+    if not V.typing and cleanSearch(text) == LP.State().search then return end   -- put there by paintSearch
     V.typing = true
     ns.Debounce("ledger list search", byPlayer and text ~= "" and TYPING or 0, runSearch, "ledger list search")
 end
 
-local function leastMenu(owner)
-    API.Menu(owner, LEAST, LEAST_TEXT, state.least, guard(function(copper) LP.Set({ least = copper }) end, "least menu"), 130)
+local function leastWords()
+    for _, l in ipairs(LEAST) do
+        if l[1] == state.least then return l[2] end
+    end
+    return D.Money(state.least, { color = false })
 end
 
-local function leastWords() return LEAST_TEXT[state.least] or D.Money(state.least, { color = false }) end
+local function filterPick(host)
+    local items = { { key = "least", title = true, text = "SMALLEST AMOUNT" } }
+    for _, l in ipairs(LEAST) do items[#items + 1] = { key = l[1], text = l[2] } end
+    items[#items + 1] = { key = "loot", title = true, text = "LOOT" }
+    items[#items + 1] = { key = "group", text = "Group small loot" }
+    return Kit.Pick(host, {
+        where = "ledger list filter", w = Kit.SLOT, items = function() return items end, label = function() return "Filter" end,
+        checked = function(key)
+            if key == "group" then return state.group end
+            return key == state.least
+        end,
+        onPick = function(key)
+            if key == "group" then return LP.Set({ group = not state.group }) end
+            LP.Set({ least = key })
+        end,
+        tip = { "The smallest amount hides entries from the list. The graph and the totals still count them.",
+            "Grouped loot is the loot of one hour and zone on one line that opens up. While you search, every entry has its own." },
+    })
+end
 
-local function paintTools()
+local function paintSearch()
     if not V.typing and cleanSearch(V.box:GetText()) ~= state.search then V.box:SetText(state.search) end
-    V.least.text:SetText((state.least > 0 and "At least " or "") .. leastWords())
-    V.least.FitWidth()
-    V.least.SetOn(state.least > 0)
-    V.group.FitWidth()
-    V.group.SetOn(state.group)
-    local room = Kit.Size(V.host) - SIDE_W - 3 * EDGE - V.least:GetWidth() - V.group:GetWidth() - 12
-    local wide = math.max(SEARCH_LEAST, math.min(SEARCH_W, room))
-    V.box:SetWidth(wide)
-    Kit.Row(V.host, { V.least, V.group }, EDGE + wide + 6, TOOLS_Y)
 end
 
 ---------------------------------------------------------------------------
@@ -270,35 +346,6 @@ local function refuse(owner, why)
 end
 
 ---------------------------------------------------------------------------
--- A small box over the window, in its size
----------------------------------------------------------------------------
-
-local function makeBox(w, h, title)
-    local f = CreateFrame("Frame", nil, UIParent)
-    f:Hide()
-    f:SetSize(w, h)
-    f:SetPoint("CENTER")
-    f:SetFrameStrata("DIALOG")
-    f:SetClampedToScreen(true)
-    f:EnableMouse(true)
-    API.Skin(f, {})
-    f.title = newText(f, "head")
-    f.title:SetPoint("TOPLEFT", f, "TOPLEFT", EDGE, -14)
-    f.title:SetText(title)
-    f.hint = newText(f, "small")
-    f.hint:SetPoint("TOPLEFT", f, "TOPLEFT", EDGE, -36)
-    f.hint:SetPoint("TOPRIGHT", f, "TOPRIGHT", -EDGE, -36)
-    f.close = API.Close(f, function() f:Hide() end)
-    f.close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
-    function f.Open()
-        f:SetScale(V.host:GetEffectiveScale() / UIParent:GetEffectiveScale())
-        f:Show()
-        f:Raise()
-    end
-    return f
-end
-
----------------------------------------------------------------------------
 -- A note
 ---------------------------------------------------------------------------
 
@@ -313,57 +360,32 @@ end
 local function saveNote(text)
     local e = note.entry
     local ok, why = Ledger.Edit(e.charKey, e.ref, { note = text })
-    if ok then return note:Hide() end
-    note.hint:SetText(why or "That didn't work.")
-    ink(note.hint, "WARN")
-end
-
-local function makeNote()
-    local f = makeBox(380, 142, "Note")
-    f.box = API.Input(f, { hint = "What was it for?", maxLetters = 80 })
-    f.box:SetPoint("TOPLEFT", f, "TOPLEFT", EDGE, -60)
-    f.box:SetPoint("TOPRIGHT", f, "TOPRIGHT", -EDGE, -60)
-    f.box:SetScript("OnEnterPressed", guard(function(self) saveNote(self:GetText()) end, "save note"))
-    f.box:SetScript("OnEscapePressed", function() f:Hide() end)
-    f.buttons = {}
-    for i, def in ipairs({
-        { "Save", function() saveNote(f.box:GetText()) end },
-        { "Remove", function() saveNote("") end },
-        { "Cancel", function() f:Hide() end },
-    }) do
-        local b = API.Button(f, def[1], 28)
-        b:SetScript("OnClick", guard(def[2], "note button"))
-        b.words = def[1]
-        f.buttons[i] = b
-    end
-    function f.Paint()
-        ink(f.title, "TITLE")
-        ink(f.hint, "LABEL")
-    end
-    D.Style(f.Paint, "ledger note box")
-    return f
+    if ok then return note.Close() end
+    note.Say(why or "That didn't work.")
 end
 
 local function openNote(e)
-    note = note or makeNote()
-    note.entry = e
-    note.Paint()
-    note.title:SetText(e.note and "Change the note" or "Add a note")
-    note.hint:SetText(entryWords(e))
-    note.buttons[2]:SetShown(e.note ~= nil)
-    local x = EDGE
-    for _, b in ipairs(note.buttons) do
-        if b:IsShown() then
-            b:SetWidth(math.max(90, Kit.Wide(b.words, "body") + 28))
-            b:ClearAllPoints()
-            b:SetPoint("BOTTOMLEFT", note, "BOTTOMLEFT", x, 14)
-            x = x + b:GetWidth() + 8
-        end
+    if not note then
+        note = Kit.Box(V.host.win, { w = 420, h = 184, where = "ledger list note", onEnter = function(edit) saveNote(edit:GetText()) end })
+        note.about = newText(note.body, "small")
+        note.about:SetPoint("TOPLEFT", note.body, "TOPLEFT", 0, 4)
+        note.about:SetPoint("TOPRIGHT", note.body, "TOPRIGHT", 0, 4)
+        note.input = note.Input({ hint = "What was it for?", maxLetters = 80 })
+        note.input:SetPoint("TOPLEFT", note.body, "TOPLEFT", 0, -20)
+        note.input:SetPoint("TOPRIGHT", note.body, "TOPRIGHT", 0, -20)
+        note.Button("Save", function() saveNote(note.input:GetText()) end, { main = true })
+        note.Button("Cancel", function() note.Close() end)
+        note.remove = note.Button("Remove the note", function() saveNote("") end, { left = true })
+        note.OnPaint = function() ink(note.about, "LABEL") end
     end
-    note.Open()
-    note.box:SetText(e.note or "")
-    note.box:SetFocus()
-    note.box:HighlightText()
+    note.entry = e
+    note.SetTitle(e.note and "Change the note" or "Add a note")
+    note.about:SetText(entryWords(e))
+    note.remove:SetShown(e.note ~= nil)
+    note.Open(V.host.win)
+    note.input:SetText(e.note or "")
+    note.input:SetFocus()
+    note.input:HighlightText()
 end
 
 ---------------------------------------------------------------------------
@@ -393,7 +415,7 @@ local function follow(owner, e)
     local ok
     if on then ok = Ledger.Unfollow(e.itemID) else ok = Ledger.Follow(e.itemID) end
     if ok == false then return refuse(owner, "Nothing can be saved right now.") end
-    say(on and "Stopped following " .. name or "Following " .. name .. ". See Items.")
+    say(on and "Took off " .. name or "Added " .. name .. ". See Items.")
 end
 
 local function entryMenu(owner, e)
@@ -401,7 +423,7 @@ local function entryMenu(owner, e)
     local function add(key, text) keys[#keys + 1], words[key] = key, text end
     if e.itemID then
         add("prices", "See its prices")
-        add("follow", Ledger.IsFollowed(e.itemID) and "Stop following" or "Follow this item")
+        add("follow", Ledger.IsFollowed(e.itemID) and "Take off my items" or "Add to my items")
     end
     if not e.archived then
         add("move", "Move to another source...")
@@ -489,10 +511,6 @@ end
 -- What comes under the last entry.
 local function addTail(rows)
     local info = V.info
-    if loading or V.waiting > 0 then
-        rows[#rows + 1] = { kind = "tail", load = true, dim = loading, text = loading and "Loading older entries..."
-            or "Load older entries" .. SEP .. Kit.Count(V.waiting) .. " more archived" }
-    end
     if info.bad > 0 then
         rows[#rows + 1] = { kind = "tail", dim = true,
             text = Kit.Count(info.bad) .. " archived entries can't be read. They are kept as they are." }
@@ -517,8 +535,7 @@ local function loadOlder()
     if loading then return end
     -- ArchiveChanged fills the page again when it is done.
     loading = Ledger.LoadOlder(state.char, LP.Range(), nil, function() loading = false end)
-    if not loading then return LP.Refresh() end
-    paintRows(true)
+    LP.Refresh()
 end
 
 local function toggle(g)
@@ -547,6 +564,7 @@ local function makeRow(b)
     for _, id in ipairs({ "when", "who", "source" }) do b[id] = newText(b, "small") end
     b.detail = newText(b, "body")
     b.amount = newText(b, "body", "RIGHT")
+    b.times = newText(b, "body", "RIGHT")
     b.mark = newText(b, "small", "RIGHT")
     b.sign = newText(b, "body")
     b.thread = b:CreateTexture(nil, "ARTWORK")   -- joins the entries of an opened group
@@ -606,6 +624,7 @@ local function fillRow(b, row, cols)
         w = w - wide - 8
     end
     b.sign:SetShown(row.members ~= nil)
+    b.times:Hide()
     if row.members then
         b.sign:SetText(open[row.key] and "\226\128\147" or "+")
         ink(b.sign, "TEXT")
@@ -614,7 +633,18 @@ local function fillRow(b, row, cols)
         b.detail:SetText(#row.members .. " times" .. (row.zone and ", " .. row.zone or ""))
         ink(b.detail, "VALUE")
     else
+        local name, times = Kit.WhatParts(row)
         local what = Kit.What(row) or row.note
+        -- Too long: the name is cut, and how many there were stays behind it.
+        if times and Kit.Wide(what, "body") > w then
+            wide = Kit.Wide(times, "body")
+            what = name
+            b.times:SetText(times)
+            ink(b.times, "VALUE")
+            put(b.times, b, x + w - wide, wide)
+            b.times:Show()
+            w = w - wide - 4
+        end
         b.detail:SetText(what or row.zone or "-")
         ink(b.detail, what and "VALUE" or row.zone and "LABEL" or "OFF")
     end
@@ -630,7 +660,7 @@ end
 
 local function fillTail(b, row)
     b.text:SetText(row.text)
-    ink(b.text, row.dim and "LABEL" or "VALUE")
+    ink(b.text, "LABEL")
 end
 
 local function addLine(text, role)
@@ -653,17 +683,9 @@ local function groupTip(b, g)
     Kit.Tip(b, "Loot, " .. #g.members .. " times", lines, "ANCHOR_RIGHT")
 end
 
-local function tailTip(b, row)
-    if not row.load or loading then return end
-    Kit.Tip(b, "Load older entries", {
-        "Brings back the newest " .. Kit.Count(math.min(5000, V.waiting)) .. " of the " .. Kit.Count(V.waiting) .. " archived entries.",
-        "You can read, search and copy them, not change them. They are let go when the window closes.",
-    })
-end
-
 local function rowTip(b, row)
     if row.members then return groupTip(b, row) end
-    if row.kind == "tail" then return tailTip(b, row) end
+    if row.kind == "tail" then return end
     Kit.EntryTip(b, row)
     if row.zone then addLine("In " .. row.zone .. ".") end
     if row.was then addLine("Moved from " .. Ledger.SourceLabel(row.was) .. ".") end
@@ -678,7 +700,6 @@ local function rowTip(b, row)
 end
 
 local function clicked(b, row, _, button)
-    if row.load then return loadOlder() end
     if row.members then return toggle(row) end
     if button ~= "RightButton" then
         if row.itemID and IsModifiedClick("CHATLINK") then return end   -- its name went to the search box
@@ -697,8 +718,7 @@ local function tableFor(several)
     local t = V.tables[key]
     if not t then
         local box = CreateFrame("Frame", nil, V.host)
-        box:SetPoint("TOPLEFT", V.host, "TOPLEFT", 0, -TABLE_Y)
-        box:SetPoint("BOTTOMRIGHT", V.host, "BOTTOMRIGHT", -(SIDE_W + EDGE), 0)
+        box:SetPoint("BOTTOMRIGHT", V.host, "BOTTOMRIGHT", -(LP.RIGHT + LP.BETWEEN), 0)
         t = { box = box, cols = columns(several) }
         t.list = D.Table(box, {
             head = t.cols, top = 0, bottom = 0,
@@ -711,9 +731,16 @@ local function tableFor(several)
             onLeave = guard(Kit.HideTip, "row tooltip"),
         })
         t.empty = API.Text(t.list.view, "body", "CENTER")
-        t.empty:SetPoint("LEFT", t.list.view, "LEFT", 30, 0)
-        t.empty:SetPoint("RIGHT", t.list.view, "RIGHT", -30, 0)
+        t.empty:SetPoint("LEFT", t.list.view, "LEFT", 30, 30)
+        t.empty:SetPoint("RIGHT", t.list.view, "RIGHT", -30, 30)
+        t.empty:SetWordWrap(true)
+        t.all = Kit.Link(t.list.view, "Search all time", function() LP.Set({ days = 0 }) end, nil, "ledger list search all")
+        t.all:SetPoint("TOP", t.empty, "BOTTOM", 0, -8)
         V.tables[key] = t
+    end
+    if t.y ~= V.tableY then
+        t.y = V.tableY
+        t.box:SetPoint("TOPLEFT", V.host, "TOPLEFT", 0, -t.y)
     end
     t.box:Show()
     return t
@@ -723,10 +750,10 @@ local function emptyText()
     if V.seen > 0 then
         local text = state.search ~= "" and "Nothing found for \"" .. state.search .. "\"." or "No entry is as large as " .. leastWords() .. "."
         if state.search ~= "" and state.least > 0 then text = text .. " Amounts under " .. leastWords() .. " are hidden." end
-        if V.waiting > 0 then text = text .. " Archived entries are looked through once you load them." end
+        if V.waiting > 0 then text = text .. " Archived entries are looked through once you load them below." end
         return text
     end
-    if V.waiting > 0 then return "These entries are archived. Load them with the line above to see them." end
+    if V.waiting > 0 then return "These entries are archived. Load them below to see them." end
     if V.any and V.info.bad > 0 then return "These entries can't be shown, but the bars and totals still count them." end
     if V.any then return "Older entries are no longer kept, but the bars and totals still count them." end
     return LP.EmptyText()
@@ -746,6 +773,7 @@ paintRows = function(keep)
         t.empty:SetText(emptyText())
         ink(t.empty, "LABEL")
     end
+    t.all:SetShown(#V.list == 0 and state.search ~= "" and (state.days > 0 or state.span ~= nil))
 end
 
 -- Whether entries over the limit had to stay because packing them doesn't work.
@@ -769,9 +797,20 @@ local function paintTable()
     V.waiting = V.any and V.info.waiting or 0   -- nothing to find in them otherwise
     -- With all time and the whole archive on show, gold without an entry is from one that is gone.
     local whole = range == nil and V.any and V.waiting == 0 and V.info.bad == 0
-    local sum = 0
-    V.list, V.seen = Ledger.Entries(state.char, range, filter, tester(whole and function(copper) sum = sum + math.abs(copper) end or nil))
+    -- Gold between your own characters is listed for all of them, but isn't in their totals.
+    local own = not state.char and filter ~= "mailOwn"
+    local sum, inn, out, least, hits = 0, 0, 0, state.least, { inn = 0, out = 0 }
+    V.list, V.seen = Ledger.Entries(state.char, range, filter, tester((whole or least > 0) and function(copper, source)
+        if own and source == "mailOwn" then return end
+        sum = sum + math.abs(copper)
+        if copper >= least then inn = inn + copper elseif -copper >= least then out = out - copper end
+    end or nil, function(copper, source)
+        if own and source == "mailOwn" then return end
+        if copper > 0 then hits.inn = hits.inn + copper else hits.out = hits.out - copper end
+    end))
+    V.hits = state.search ~= "" and hits or nil
     V.gone = whole and sum < t.inn + t.out
+    V.sum = least > 0 and { inn = inn, out = out, net = inn - out } or nil
     paintRows()
 end
 
@@ -779,97 +818,24 @@ end
 -- The entries as text
 ---------------------------------------------------------------------------
 
-local copy   -- made on first use
-
-local fillCopy
-
-local function makeCopy()
-    local f = makeBox(620, 420, "Ledger as text")
-    f.first = 1
-    -- More than fits at once: a part at a time.
-    f.newer = Kit.Chip(f, "Newer", function()
-        f.first = f.first - COPY_MOST
-        fillCopy(true)
-    end, "The " .. Kit.Count(COPY_MOST) .. " entries before these.", "ledger list copy box")
-    f.older = Kit.Chip(f, "Older", function()
-        f.first = f.first + COPY_MOST
-        fillCopy(true)
-    end, "The " .. Kit.Count(COPY_MOST) .. " entries after these.", "ledger list copy box")
-    f.older:SetPoint("TOPRIGHT", f, "TOPRIGHT", -44, -8)
-    f.newer:SetPoint("RIGHT", f.older, "LEFT", -6, 0)
-
-    local scroll = CreateFrame("ScrollFrame", nil, f)
-    scroll:SetPoint("TOPLEFT", f, "TOPLEFT", EDGE, -60)
-    scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -EDGE - 6, EDGE)
-    local box = CreateFrame("EditBox", nil, scroll)
-    box:SetMultiLine(true)
-    box:SetAutoFocus(false)
-    box:SetWidth(620 - 2 * EDGE - 12)
-    box:SetScript("OnEscapePressed", function() f:Hide() end)
-    box:SetScript("OnTextChanged", guard(function(self, byPlayer)
-        if byPlayer and f.words then   -- only to copy from
-            self:SetText(f.words)
-            self:HighlightText()
-        end
-        f.bar.Update()
-    end, "copy box"))
-    scroll:SetScrollChild(box)
-    f.box, f.bar = box, API.Scroll(scroll)
-
-    function f.Paint()
-        box:SetFont(API.Font(), 12, "")
-        ink(box, "TEXT")
-        ink(f.title, "TITLE")
-        ink(f.hint, "LABEL")
-        f.newer.FitWidth()
-        f.older.FitWidth()
-    end
-    f.Paint()
-    D.Style(f.Paint, "ledger copy box")
-    return f
-end
-
-local function able(chip, on)
-    chip:SetAlpha(on and 1 or 0.4)
-    chip:EnableMouse(on)
-end
-
--- The entries in the list one by one, also those of a closed group.
--- take: the box gets the cursor, with everything in it selected.
-fillCopy = function(take)
+-- The entries in the list one by one, also those of a closed group. More than fits at once:
+-- a part at a time.
+local function copyText(part)
     local all = #V.list
-    if copy.first < 1 or copy.first > all then copy.first = 1 end
-    local first, last = copy.first, math.min(all, copy.first + COPY_MOST - 1)
-    local list = V.list
-    if all > COPY_MOST then
-        list = {}
-        for i = first, last do list[#list + 1] = V.list[i] end
-    end
-    copy.newer:SetShown(all > COPY_MOST)
-    copy.older:SetShown(all > COPY_MOST)
-    able(copy.newer, first > 1)
-    able(copy.older, last < all)
-    copy.hint:SetText("Press Ctrl+C, then Escape." .. (all <= COPY_MOST and ""
-        or first == 1 and " These are the newest " .. Kit.Count(COPY_MOST) .. " entries of " .. Kit.Count(all) .. "."
-        or " These are entries " .. Kit.Count(first) .. " to " .. Kit.Count(last) .. " of " .. Kit.Count(all) .. "."))
-    local words = Ledger.CopyText(state.char, LP.Range(), LP.Filter(), list)
-    if words ~= copy.words then
-        copy.words = words
-        copy.box:SetText(words)
-        if copy.box:HasFocus() then copy.box:HighlightText() end
-    end
-    if take then
-        copy.box:SetFocus()
-        copy.box:HighlightText()
-    end
+    if all == 0 then return nil end
+    local first = (part - 1) * COPY_MOST + 1
+    local last = math.min(all, first + COPY_MOST - 1)
+    if all <= COPY_MOST then return Ledger.CopyText(state.char, LP.Range(), LP.Filter(), V.list) end
+    local list = {}
+    for i = first, last do list[#list + 1] = V.list[i] end
+    return Ledger.CopyText(state.char, LP.Range(), LP.Filter(), list),
+        "These are entries " .. Kit.Count(first) .. " to " .. Kit.Count(last) .. " of " .. Kit.Count(all) .. ", newest first.",
+        math.ceil(all / COPY_MOST)
 end
 
-local function openCopy()
-    copy = copy or makeCopy()
-    copy.first = 1
-    copy.Open()
-    fillCopy(true)
-end
+local copy   -- the box while it was opened from here
+
+local function openCopy() copy = Kit.CopyBox(V.host.win, "Ledger as text", copyText) end
 
 ---------------------------------------------------------------------------
 -- The view
@@ -877,38 +843,37 @@ end
 
 local function build(host)
     V.host, V.tables = host, {}
-    V.chart = Charts.Bars(host, { height = CHART_H, empty = "No gold in or out in this range yet.",
-        up = { role = "GOOD", label = "Earned" }, down = { role = "BAD", label = "Spent" } })
+    V.chart = Charts.Bars(host, { height = CHART_H, legend = false, frame = true, hint = barHint, onClick = pickBar,
+        up = { role = "GOOD", label = "Earned" }, down = { role = "BAD", label = "Spent" },
+        xText = function(day, bar, full)
+            if full then return bar.from == bar.to and LP.Units.Name(day, day) or Kit.DayText(bar.from, bar.to) end
+            return Kit.DayText(day)
+        end })
     V.chart:SetPoint("TOPLEFT", host, "TOPLEFT", EDGE, 0)
-    V.chart:SetPoint("TOPRIGHT", host, "TOPRIGHT", -(SIDE_W + 2 * EDGE), 0)
-    V.per = newText(host, "small", "RIGHT")
-    V.per:SetPoint("TOPRIGHT", V.chart, "TOPRIGHT", 0, 0)
+    V.chart:SetPoint("TOPRIGHT", host, "TOPRIGHT", -(LP.RIGHT + LP.BETWEEN + EDGE), 0)
 
-    V.box = API.Input(host, { search = true, itemNames = true, hint = "Search entries", height = 24, onChange = guard(typed, "search box") })
-    V.box:SetPoint("TOPLEFT", host, "TOPLEFT", EDGE, -TOOLS_Y)
-    ns.HookScript(V.box, "OnEnter", function(self)
-        Kit.Tip(self, "Search entries", "Finds items, players, quests, zones and notes. Shift-click an item to put its name here.")
-    end, "ledger list search tooltip")
-    ns.HookScript(V.box, "OnLeave", Kit.HideTip, "ledger list search tooltip")
+    V.box = API.Input(host, { search = true, itemNames = true, hint = "Search entries", height = Kit.H, onChange = guard(typed, "search box") })
+    V.box:SetPoint("TOPRIGHT", host, "TOPRIGHT", -EDGE, -SEARCH_Y)
+    V.box:SetWidth(LP.RIGHT)
+    Kit.AddTip(V.box, "Search entries", "Finds items, players, quests, zones and notes. Shift-click an item to put its name here.", "ledger list search tooltip")
     D.LinkBox(V.box)
-    V.least = Kit.Chip(host, "", leastMenu, "Hides smaller amounts from the list. The bars and totals still count them.", "ledger list least")
-    V.least.tipTitle = "Smallest amount"
-    V.group = Kit.Chip(host, "Group loot", function() LP.Set({ group = not state.group }) end,
-        "Loot of one hour and zone on one line that opens up. While you search, every entry has its own.", "ledger list group")
+
+    V.split = Kit.Pick(host, {
+        where = "ledger list totals", w = Kit.SLOT, current = function() return V.by end,
+        items = function() return { { key = "source", text = "By source" }, { key = "zone", text = "By zone" } } end,
+        tip = function() return V.by == "zone" and "Where you were when the gold came or went." or "What the gold came from and went to." end,
+        onPick = function(by)
+            V.by = by
+            V.stack:ScrollTo(0)
+            paintTotals()
+        end,
+    })
+    V.split:SetPoint("TOPLEFT", host, "TOPRIGHT", -EDGE - LP.RIGHT, -SPLIT_Y)
 
     local side = CreateFrame("Frame", nil, host)
-    side:SetWidth(SIDE_W)
-    side:SetPoint("TOPRIGHT", host, "TOPRIGHT", -EDGE, 0)
-    side:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -EDGE, 0)
-    V.split = Kit.Chips(side, {
-        { id = "source", text = "Sources", tip = "What the gold came from and went to." },
-        { id = "zone", text = "Zones", tip = "Where you were when it came or went." },
-    }, function(id)
-        V.by = id
-        V.stack:ScrollTo(0)
-        paintTotals()
-    end, "ledger list totals")
-    V.stack = D.Stack(side, { top = SIDE_TOP, bottom = 0, side = 0 })
+    side:SetPoint("TOPLEFT", host, "TOPRIGHT", -EDGE - LP.RIGHT - OUT, -TOTALS_Y)
+    side:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -EDGE + OUT + 2, 4)   -- its scroll bar is right of that
+    V.stack = D.Stack(side, { top = 0, bottom = 0, side = 0 })
 end
 
 local function fill(_, s)
@@ -917,13 +882,13 @@ local function fill(_, s)
         V.only = s.only
         if s.only then V.by = s.only.zone and "zone" or "source" end
     end
+    local tags = LP.Tags(TAGS_Y)
+    V.tableY = TABLE_Y + tags
     paintBars()
     paintTotals()
-    paintTools()
+    paintSearch()
     paintTable()
-    if copy and copy:IsShown() then
-        if #V.list == 0 then copy:Hide() else fillCopy() end
-    end
+    if copy and copy.IsOpen() and copy.ask == copyText then copy.Refill() end
 end
 
 local function words()
@@ -939,22 +904,47 @@ local function words()
         tip[#tip + 1] = Kit.Count(V.seen - shown) .. " are hidden by " .. (state.search == "" and "the smallest amount"
             or state.least > 0 and "the search and the smallest amount" or "the search") .. "."
     end
-    tip[#tip + 1] = "The bars and the totals count everything."
+    if V.hits and shown > 0 then
+        tip[#tip + 1] = { "Earned in these entries", D.Money(V.hits.inn) }
+        tip[#tip + 1] = { "Spent in these entries", D.Money(V.hits.out) }
+        tip[#tip + 1] = { "Net", D.Money(V.hits.inn - V.hits.out, { sign = true }) }
+    end
+    tip[#tip + 1] = "The graph and the totals count everything."
     if said then return said, tip end
-    if shown < V.seen then return Kit.Count(shown) .. " of " .. Kit.Count(V.seen) .. (V.seen == 1 and " entry" or " entries"), tip end
-    return shown == 0 and "No entries" or shown == 1 and "1 entry" or Kit.Count(shown) .. " entries", tip
+    local text
+    if shown < V.seen then
+        text = Kit.Count(shown) .. " of " .. Kit.Count(V.seen) .. (V.seen == 1 and " entry" or " entries")
+    else
+        text = shown == 0 and "No entries" or shown == 1 and "1 entry" or Kit.Count(shown) .. " entries"
+    end
+    return text .. (V.grouped and ", small loot grouped" or ""), tip, text
+end
+
+-- The link behind the number of entries, while the archive has some of this range.
+local function older()
+    if loading then return { text = "Loading older entries...", off = true } end
+    if V.waiting == 0 then return nil end
+    return { text = "Load older entries (" .. Kit.Count(V.waiting) .. ")", onClick = loadOlder, tip = {
+        "Brings back the newest " .. Kit.Count(math.min(5000, V.waiting)) .. " of the " .. Kit.Count(V.waiting) .. " archived entries.",
+        "You can read, search and copy them, not change them. They are let go when the window closes.",
+    } }
 end
 
 LP.AddView("list", {
     text = "List", tip = "Every entry, with bars by day and totals by source and zone.",
-    build = build, fill = fill, words = words,
+    build = build, fill = fill, words = words, more = older,
+    days = true, tags = true, session = true,
+    controls = function(host) return LP.ShowPick(host), filterPick(host) end,
+    sum = function() return V.sum end,
+    hint = "Right-click an entry to move it or add a note",
     leave = function()
         said = nil
-        if copy then copy:Hide() end
-        if note then note:Hide() end
+        if copy and copy.ask == copyText then copy.Close() end
+        if note then note.Close() end
     end,
     bottom = function()
-        return { { text = "Copy as text", off = #V.list == 0, onClick = guard(openCopy, "copy"),
+        if #V.list == 0 then return {} end
+        return { { text = "Copy as text", onClick = openCopy,
             tip = "These entries as plain text, for a note or a spreadsheet. Grouped loot is written out one by one." } }
     end,
     signals = { "ArchiveChanged" },

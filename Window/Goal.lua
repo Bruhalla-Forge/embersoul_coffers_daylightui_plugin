@@ -1,8 +1,8 @@
 -- EmberSoul Coffers: the savings goal (GPL-3.0, see Core.lua).
 --
 -- One goal for the whole account: a name and an amount, saved up by one character or
--- by all of them on the auction house it was set on. This file works out how far along it is, and has the line that shows
--- it on the Overview and the small box to set it. Saved as Data.db.goal = { name,
+-- by all of them on the auction house it was set on. This file works out how far along it is,
+-- and has the line that shows it on the Overview and the small box to set it. Saved as Data.db.goal = { name,
 -- copper, char = charKey | nil for every character on the auction house market, at }.
 --
 --   Goal.Get() -> { name, copper, char | nil, market | nil when it is the one you're on } | nil
@@ -11,19 +11,21 @@
 --   Goal.Progress() -> p | nil without a goal
 --       p = { name, copper, char, who, have, left, share (0-1), perDay | nil, covered | nil,
 --             days | nil, words, role }
---       perDay: net gold a day over the last 14 days, or as many as the ledger has (covered).
---       nil while gold tracking is off. days: until it is reached at that pace. words: how
+--       perDay: net gold a day over the last 14 days, or as many as the ledger has (covered),
+--       without what came or went unseen and without mail between your own characters. nil
+--       while gold tracking is off. days: until it is reached at that pace. words: how
 --       long, in short; "" when there is nothing to say.
---   Goal.Strip(parent) -> f        the line, f.HEIGHT px tall: you anchor it. f.Paint(p) fills
---       it. A click on it opens the box.
---   Goal.Open(window), Goal.Close()    the box, in the middle of that frame
+--   Goal.Strip(parent) -> f        the line, f.HEIGHT px tall: you anchor it, with a width. Its texts
+--       start at its left edge. f.Paint(p) fills it; p = nil: a link to set a goal stands there
+--       instead. A click on it opens the box over f.window.
+--   Goal.Open(window), Goal.Close()    the box, in the middle of that window
 --   Signal GoalChanged()
 
 local ADDON, ns = ...
 if ns.idle then return end
 
 local API, D, Data, Ledger, Maths = ns.API, ns.D, ns.Data, ns.Ledger, ns.Maths
-local Goal, Window = ns.Goal, ns.Window
+local Goal, Kit = ns.Goal, ns.Kit
 
 local NAME_MAX = 30             -- letters
 local GOLD_LETTERS, SILVER_LETTERS = 6, 2   -- what MOST needs
@@ -35,13 +37,13 @@ local DEFAULT_NAME = "Savings goal"
 local READ_ONLY = "Nothing can be saved right now."
 local SEP = "  \194\183  "
 
-local HEIGHT = 30               -- the line
-local PAD, SPACE = 12, 14
-local BAR_H = 8
+local HEIGHT = 24               -- the line
+local NAME_GAP, SPACE = 24, 14  -- behind the name, and between the rest
+local BAR_W, BAR_LEAST, BAR_H = 150, 60, 8
 
-local BOX_W, BOX_H = 380, 218
-local EDGE = 16
-local LABEL_W = 92
+local BOX_W, BOX_H = 380, 226
+local LABEL_W = 88
+local FIELD_W = 252
 local COIN_W = 24               -- for a coin behind its number
 
 local function guard(fn, where) return ns.Guard(fn, "savings goal " .. where) end
@@ -120,7 +122,7 @@ end
 
 local function whoOf(charKey)
     if not charKey then return "All characters" end
-    for _, c in ipairs(Window.Kit.Chars()) do
+    for _, c in ipairs(Kit.Chars()) do
         if c.charKey == charKey then return c.label end
     end
     local c = Data.db.chars[charKey]
@@ -138,7 +140,8 @@ function Goal.Progress()
     p.words, p.role = "", "LABEL"
     if ns.Opt("ledger.on") ~= false then
         p.covered = Maths.Days(p.char or all, PACE_DAYS)
-        p.perDay = Ledger.Totals(p.char or all, PACE_DAYS).net / p.covered
+        local t = Ledger.Totals(p.char or all, PACE_DAYS)
+        p.perDay = (t.net - (t.notSeen or 0) - (t.own or 0)) / p.covered
     end
     if p.left == 0 then
         p.words, p.role = "Reached", "GOOD"
@@ -161,7 +164,7 @@ end
 -- The line on the Overview
 ---------------------------------------------------------------------------
 
-local function money(copper) return D.Money(copper, { color = false }) end
+local function money(copper) return D.Money(copper, { pad = true, color = false }) end
 
 -- What stands behind the number in an amount of only this coin: its picture or letter,
 -- whichever the player's DaylightUI writes.
@@ -193,66 +196,86 @@ local function lineTip(f)
         lines[#lines + 1] = "How long it takes shows while gold tracking is on."
     end
     lines[#lines + 1] = "Click to change it."
-    Window.Kit.Tip(f, p.name, lines)
+    Kit.Tip(f, p.name, lines)
 end
 
 function Goal.Strip(parent)
-    local Kit = Window.Kit
-    local f
-    if D.Has("tile") then
-        f = D.Tile(parent)      -- the look of the numbers above it, with texts of our own
-        f.Set("", "")
-    else
-        f = CreateFrame("Frame", nil, parent)
-    end
+    local f = CreateFrame("Frame", nil, parent)
     f.HEIGHT = HEIGHT
     f:SetHeight(HEIGHT)
     f:EnableMouse(true)
-    f.hi = f:CreateTexture(nil, "BORDER")
-    f.hi:SetColorTexture(1, 1, 1, 0.05)
-    f.hi:SetAllPoints(f)
-    f.hi:Hide()
-
     f.name = Kit.Text(f, "body")
-    f.name:SetPoint("LEFT", f, "LEFT", PAD, 0)
-    f.when = Kit.Text(f, "small", "RIGHT")
-    f.when:SetPoint("RIGHT", f, "RIGHT", -PAD, 0)
-    f.amount = Kit.Text(f, "small", "RIGHT")
-    f.bar = API.ProgressBar(f, BAR_H)
-    f.bar:SetPoint("LEFT", f.name, "RIGHT", SPACE, 0)
-    f.bar:SetPoint("RIGHT", f.amount, "LEFT", -SPACE, 0)
+    f.name:SetPoint("LEFT", f, "LEFT", 0, 0)
+    f.amount = Kit.Text(f, "small")
+    f.amount:SetPoint("LEFT", f.name, "RIGHT", NAME_GAP, 0)
+    f.bar = CreateFrame("Frame", nil, f)        -- like the bars of the sources on the page
+    f.bar:SetHeight(BAR_H)
+    f.bar:SetPoint("LEFT", f.amount, "RIGHT", SPACE, 0)
+    f.bar.track = f.bar:CreateTexture(nil, "BACKGROUND")
+    f.bar.track:SetAllPoints(f.bar)
+    f.bar.fill = f.bar:CreateTexture(nil, "ARTWORK")
+    f.bar.fill:SetPoint("LEFT", f.bar, "LEFT", 0, 0)
+    f.bar.fill:SetHeight(BAR_H)
+    f.when = Kit.Text(f, "small")
+    f.when:SetPoint("LEFT", f.bar, "RIGHT", SPACE, 0)
+    f.set = Kit.Link(f, "Set a savings goal", function() Goal.Open(f.window) end,
+        "Name something to save up for, and see here how far along you are.", "savings goal link")
+    f.set:SetPoint("LEFT", f, "LEFT", 0, 0)
+    f.set:Hide()
 
+    local over = false
+    local function inks()
+        Kit.Ink(f.name, "VALUE")
+        Kit.Ink(f.amount, over and "VALUE" or "LABEL")
+        Kit.Ink(f.when, over and f.progress.role == "LABEL" and "VALUE" or f.progress.role)
+    end
+    local function light(on)
+        over = on
+        if f.progress then inks() end
+    end
     f:SetScript("OnEnter", guard(function(self)
-        API.Light(self.hi, true)
+        light(true)
         lineTip(self)
     end, "tooltip"))
     f:SetScript("OnLeave", guard(function(self)
-        API.Light(self.hi, false)
+        light(false)
         Kit.HideTip(self)
     end, "tooltip"))
+    f:SetScript("OnHide", guard(function() light(false) end, "tooltip"))
     f:SetScript("OnMouseUp", guard(function(self, button, inside)
-        if button == "LeftButton" and inside ~= false then Goal.Open(self.window) end
+        if button == "LeftButton" and inside ~= false and self.progress then Goal.Open(self.window) end
     end, "click"))
 
     function f.Paint(p)
         f.progress = p
-        f.name:SetWidth(0)
-        f.name:SetText(p.char and p.name .. SEP .. p.who or p.name)
-        local most = math.floor((f:GetWidth() or 0) * 0.34)
-        if most > 0 and f.name:GetUnboundedStringWidth() > most then f.name:SetWidth(most) end
-        Kit.Ink(f.name, "VALUE")
-        f.when:SetText(p.words)
-        Kit.Ink(f.when, p.role)
-        f.amount:ClearAllPoints()
-        if p.words ~= "" then
-            f.amount:SetPoint("RIGHT", f.when, "LEFT", -SPACE, 0)
-        else
-            f.amount:SetPoint("RIGHT", f, "RIGHT", -PAD, 0)
+        f.set:SetShown(p == nil)
+        for _, piece in ipairs({ f.name, f.amount, f.bar, f.when }) do piece:SetShown(p ~= nil) end
+        if not p then
+            if GameTooltip:IsOwned(f) then GameTooltip:Hide() end
+            return f:SetHitRectInsets(0, 0, 0, 0)
         end
         f.amount:SetText(Kit.Short(p.have) .. " of " .. money(p.copper))
-        Kit.Ink(f.amount, "TEXT")
-        f.bar:SetValue(p.share)
-        API.BarAccent(f.bar)
+        f.when:SetText(p.words)
+        f.name:SetWidth(0)
+        f.name:SetText(p.char and p.name .. SEP .. p.who or p.name)
+        -- The name gives way first, then the bar gets what is left.
+        local room = f:GetWidth() or 0
+        local rest = f.amount:GetUnboundedStringWidth() + f.when:GetUnboundedStringWidth() + NAME_GAP + 2 * SPACE
+        local name = f.name:GetUnboundedStringWidth()
+        if room > 0 and name + rest + BAR_LEAST > room then
+            name = math.max(40, room - rest - BAR_LEAST)
+            f.name:SetWidth(name)
+        end
+        local bar = room > 0 and math.min(BAR_W, math.max(BAR_LEAST, room - rest - name)) or BAR_W
+        f.bar:SetWidth(bar)
+        local good, tan = API.Colors().GOOD, API.Colors().LABEL
+        f.bar.track:SetColorTexture(tan[1], tan[2], tan[3], 0.12)
+        f.bar.fill:SetColorTexture(good[1], good[2], good[3], 0.9)
+        f.bar.fill:SetWidth(math.max(1, bar * p.share))
+        f.bar.fill:SetShown(p.share > 0)
+        -- the empty part of the line isn't a button
+        f:SetHitRectInsets(0, math.max(0, room - name - rest - bar), 0, 0)
+        inks()
         if GameTooltip:IsShown() and GameTooltip:IsOwned(f) then lineTip(f) end
     end
     return f
@@ -264,11 +287,7 @@ end
 
 local box                       -- made on first use
 local char, market              -- who it is for, while the box is open; market as Goal.Get has it
-
-local function say(text)
-    box.said:SetText(text or "")
-    Window.Kit.Ink(box.said, "WARN")
-end
+local chars = {}                -- who can be picked
 
 local function typedCopper()
     return (tonumber(box.gold:GetText()) or 0) * 10000 + (tonumber(box.silver:GetText()) or 0) * 100
@@ -277,161 +296,99 @@ end
 local function save()
     local ok, why = Goal.Set({ name = box.name:GetText(), copper = typedCopper(), char = char, market = market })
     if ok then return Goal.Close() end
-    say(why)
+    box.Say(why)
     box.gold:SetFocus()
 end
 
 local function remove()
     local ok, why = Goal.Clear()
     if ok then return Goal.Close() end
-    say(why)
+    box.Say(why)
 end
 
+-- With one character there is nothing to pick, unless the goal is another one's or of
+-- another auction house.
 local function paintWho()
-    local Kit = Window.Kit
-    box.chars = Kit.Chars()
-    local label = whoOf(char)
-    box.who.tip = char and not Kit.Known(char, box.chars)
-            and "This character is on another auction house. Click to pick one from this auction house, or all of them together."
-        or not market and Kit.OnlyOne(box.chars)
-        or "Click to pick who saves up for it: one character, or all of them on " .. house(market) .. " together."
-    box.who.tipTitle = label
-    Kit.Fit(box.who, label, BOX_W - 2 * EDGE - LABEL_W)
-    box.who.SetOn(char ~= nil)
+    local here = char == nil or Kit.Known(char, chars) ~= nil
+    local pick = #chars > 1 or not here or market ~= nil
+    box.who:SetShown(pick)
+    box.whoLabel:SetShown(pick)
+    box.who.tip = not here and "This character is on another auction house. Pick one from this auction house, or all of them together."
+        or "Who saves up for it: one character, or all of them on " .. house(market) .. " together."
+    if pick then box.who.Paint() end
 end
 
 local function paintBox()
-    local Kit = Window.Kit
-    Kit.Ink(box.title, "TITLE")
-    for _, fs in ipairs(box.labels) do Kit.Ink(fs, "LABEL") end
+    Kit.Ink(box.gold.coin, "LABEL")
+    Kit.Ink(box.silver.coin, "LABEL")
     box.gold.coin:SetText(coinMark(10000))
     box.silver.coin:SetText(coinMark(100))
+    chars = Kit.Chars()
     paintWho()
-    -- the player's text size may have changed
-    local at = -EDGE
-    for _, b in ipairs({ box.save, box.cancel }) do
-        b.FitWidth(76)
-        b:ClearAllPoints()
-        b:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", at, 14)
-        at = at - b:GetWidth() - 8
-    end
-    box.remove.FitWidth(76)
-    box.remove:SetShown(Goal.Get() ~= nil)
-end
-
--- Escape while no text box has the cursor. During a fight the game doesn't let an addon
--- hold a key back, so there it closes the whole window.
-local function takeKeys(f)
-    f:SetScript("OnShow", guard(function(self)
-        if InCombatLockdown() then return self:EnableKeyboard(false) end
-        self:SetPropagateKeyboardInput(true)
-        self:EnableKeyboard(true)
-    end, "keys"))
-    f:SetScript("OnKeyDown", guard(function(self, key)
-        if InCombatLockdown() then return end
-        self:SetPropagateKeyboardInput(key ~= "ESCAPE")
-        if key == "ESCAPE" then Goal.Close() end
-    end, "keys"))
 end
 
 local function makeBox(window)
-    local Kit = Window.Kit
-    local f = CreateFrame("Frame", nil, window)
-    f:Hide()
-    f:SetSize(BOX_W, BOX_H)
-    f:SetPoint("CENTER", window, "CENTER", 0, 0)
-    f:SetFrameStrata("DIALOG")
-    f:EnableMouse(true)
-    API.Skin(f, {})
+    local f = Kit.Box(window, { w = BOX_W, h = BOX_H, title = "Savings goal", where = "savings goal box", onEnter = save })
     box = f
-    takeKeys(f)
-
-    f.title = Kit.Text(f, "head")
-    f.title:SetPoint("TOPLEFT", f, "TOPLEFT", EDGE, -14)
-    f.title:SetText("Savings goal")
-    API.Close(f, function() Goal.Close() end):SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -8)
-
-    f.labels = {}
-    local function row(text, y)
-        local fs = Kit.Text(f, "body")
-        fs:SetPoint("LEFT", f, "TOPLEFT", EDGE, -y - 13)
-        fs:SetText(text)
-        f.labels[#f.labels + 1] = fs
-        return EDGE + LABEL_W, -y
-    end
-
-    f.name = API.Input(f, { maxLetters = NAME_MAX, hint = "Epic mount" })
-    f.name:SetPoint("TOPLEFT", f, "TOPLEFT", row("What for", 48))
-    f.name:SetWidth(BOX_W - 2 * EDGE - LABEL_W)
+    f.Label("What for", 0)
+    f.name = f.Input({ maxLetters = NAME_MAX, hint = "Epic mount" })
+    f.name:SetPoint("TOPLEFT", f.body, "TOPLEFT", LABEL_W, 0)
+    f.name:SetWidth(FIELD_W)
 
     -- A number with its coin behind it, COIN_W wide. paintBox writes the coin.
-    local function amount(letters, width, x, y)
-        local edit = API.Input(f, { numeric = true, maxLetters = letters, justify = "RIGHT" })
+    f.Label("Amount", 36)
+    local function amount(letters, width, x)
+        local edit = f.Number(letters)
         edit:SetWidth(width)
-        edit:SetPoint("TOPLEFT", f, "TOPLEFT", x, y)
-        edit.coin = Kit.Text(f, "small", "CENTER")
-        edit.coin:SetPoint("LEFT", edit, "RIGHT", 0, 0)
+        edit:SetPoint("TOPLEFT", f.body, "TOPLEFT", LABEL_W + x, -36)
+        edit.coin = Kit.Text(f.body, "small", "CENTER")
+        edit.coin:SetPoint("LEFT", edit, "RIGHT", 2, 0)
         edit.coin:SetWidth(COIN_W)
         return edit
     end
-    local x, y = row("Amount", 82)
-    f.gold = amount(GOLD_LETTERS, 84, x, y)
-    f.silver = amount(SILVER_LETTERS, 46, x + 84 + COIN_W + 6, y)
+    f.gold = amount(GOLD_LETTERS, 84, 0)
+    f.silver = amount(SILVER_LETTERS, 48, 84 + COIN_W + 8)
 
-    f.who = Kit.Chip(f, "", function(self)
-        for _, edit in ipairs(f.edits) do edit:ClearFocus() end   -- Escape then shuts the menu first
-        Kit.CharMenu(self, f.chars, char, function(key)
-            char, market = key, nil      -- a new choice is about where you are now
+    f.whoLabel = f.Label("Who saves", 72)
+    f.who = Kit.Pick(f.body, {
+        w = FIELD_W, where = "savings goal character",
+        items = function()
+            local out = { { key = false, text = "All characters" } }
+            for i, c in ipairs(chars) do out[i + 1] = { key = c.charKey, text = c.label .. (c.isMe and " (you)" or "") } end
+            return out
+        end,
+        current = function()
+            if market then return nil end        -- everyone, but on another auction house
+            return char or false
+        end,
+        label = function() return whoOf(char) end,
+        onPick = function(key)
+            char, market = key or nil, nil       -- a new choice is about where you are now
             paintWho()
-        end)
-    end, nil, "savings goal character")
-    f.who:SetPoint("TOPLEFT", f, "TOPLEFT", row("Who saves", 117))
+        end,
+    })
+    f.who:SetPoint("TOPLEFT", f.body, "TOPLEFT", LABEL_W, -73)
 
-    f.edits = { f.name, f.gold, f.silver }
-    for i, edit in ipairs(f.edits) do
-        edit:SetScript("OnEnterPressed", guard(save, "save"))
-        edit:SetScript("OnEscapePressed", guard(function() Goal.Close() end, "box"))
-        edit:SetScript("OnTabPressed", guard(function()
-            local to = f.edits[(i - 1 + (IsShiftKeyDown() and -1 or 1)) % #f.edits + 1]
-            to:SetFocus()
-            to:HighlightText()
-        end, "box"))
-    end
-
-    f.said = Kit.Text(f, "small")
-    f.said:SetPoint("TOPLEFT", f, "TOPLEFT", EDGE, -150)
-    f.said:SetPoint("TOPRIGHT", f, "TOPRIGHT", -EDGE, -150)
-    local function button(text, onClick)
-        local b = API.Button(f, text, 26)
-        b:SetScript("OnClick", guard(onClick, "button " .. text))
-        return b
-    end
-    f.save = button("Save", save)
-    API.MainButton(f.save, true)
-    f.cancel = button("Cancel", function() Goal.Close() end)
-    f.remove = button("Remove", remove)
-    f.remove:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", EDGE, 14)
-    D.Style(guard(function()
-        if f:IsShown() then paintBox() end
-    end, "style"), "savings goal style")
+    f.save = f.Button("Save", save, { main = true })
+    f.cancel = f.Button("Cancel", function() Goal.Close() end)
+    f.remove = f.Button("Remove", remove, { left = true, ink = "BAD" })
+    f.OnPaint = paintBox
 end
 
 function Goal.Open(window)
-    if not box then makeBox(window or UIParent) end
-    if box:IsShown() then return box:Raise() end
+    if not box then makeBox(window) end
+    if box.IsOpen() then return end
     local g = Goal.Get()
     char, market = g and g.char or nil, g and g.market or nil
     box.name:SetText(g and g.name or "")
     box.gold:SetText(g and g.copper >= 10000 and tostring(math.floor(g.copper / 10000)) or "")
     local silver = g and math.floor(g.copper / 100) % 100 or 0
-    box.silver:SetText(silver > 0 and tostring(silver) or "")
-    say(nil)
-    box:Show()
-    box:Raise()
-    paintBox()
+    box.silver:SetText(g and tostring(silver) or "")
+    box.remove:SetShown(g ~= nil)
+    box.Open(window)
     box.name:SetFocus()
 end
 
 function Goal.Close()
-    if box then box:Hide() end
+    if box then box.Close() end
 end

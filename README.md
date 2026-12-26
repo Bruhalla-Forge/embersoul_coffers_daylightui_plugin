@@ -8,46 +8,63 @@ A World of Warcraft addon for **WoW: Forever** (client 1.60.1, Interface 16001).
 
 It needs **DaylightUI 3.0.5 or newer** and does nothing without it. DaylightUI is made by a different author. This plugin is by **ExGadris**.
 
-This page describes version 0.3.1.
+This page describes version 0.4.0.
 
 ## What it does
 
 ### Selling rules
 - A rule sets the price on DaylightUI's Sell tab: a percentage or an amount under the cheapest listing, or the usual price.
 - A rule can have a **price floor**: a share of the usual price, a fixed amount, what the item cost you to buy or craft, or what a vendor pays. Under the floor the item is held, or posted at the floor, as you choose.
-- Give a rule to single items, to a whole item type, or to everything. Six ready-made rules are there to start from.
+- A rule can cover single items, whole item types such as trade goods, or everything else. Six ready-made rules are there to start from, also right on the Sell tab.
+- The Sell tab warns you when a price would leave you with less than the item cost you.
 - No rule applies until you pick one, and a price you type always wins. DaylightUI still does the searching, confirming and posting.
-- The **Expired** list on the Rules tab shows what came back unsold. The **Repost** button posts them again, one item at a time.
+- The **Expired** list on the Rules tab shows what came back unsold, and auctions you cancelled after being undercut. **Repost** posts them again, one item at a time, and My auctions has a link to it.
 - A line in chat when someone undercuts one of your auctions, while the auction window is open.
 
 ### Shopping list
-- Add a recipe and how many you want from the panel on DaylightUI's profession window, or add single items by hand. The list works out the materials, and counts what's in your bags, your bank and on your other characters.
-- It's in three places: the profession panel, a **Shopping** tab at the auction house, and the Coffers window.
-- **Search all** looks up today's prices. **Buy next** opens the next item on DaylightUI's Buy tab with the amount filled in. You press Buy yourself.
-- Items a vendor sells are listed separately, once you've visited that vendor. What you bought isn't asked for again while it's in the mail.
+- Add a recipe and how many you want from the panel on DaylightUI's profession window or from What to make, or add single items by name. The list works out the materials and what you still need.
+- Group it by where to buy things or by recipe. Count what all your characters have, only the one you're on, or one you pick. What isn't counted is still named, so you don't buy it twice.
+- It's in four places: the profession panel, a **Shopping** tab at the auction house, the side window and the Coffers window.
+- **Update prices** looks up today's prices. **Next** names the next item and opens it on DaylightUI's Buy tab with the amount filled in. You press Buy yourself.
+- It marks prices that are only the usual one, prices well above usual, items nobody is selling, and recipes that would lose money.
+- Items a vendor sells are listed separately, once you've visited that vendor. A line in chat tells you when the vendor you're at sells something on your list. What you bought isn't asked for again while it's in the mail.
 
-### More on the Buy tab
-- A **Deals only** switch that shows only items well under their usual price.
-- For the open item: sales per day, how many you own, what yours cost, the average price for the amount you're buying, and a price chart.
+### The side window at the auction house
+
+A panel on the right of DaylightUI's auction window, on every tab, with six views. It remembers which one you like on Buy, Sell and My auctions.
+
+| View | What it shows |
+|---|---|
+| **Shopping** | What is left to buy, and the next item |
+| **Price** | Price history, sales per day, what you own and what it cost you, for the item you have open |
+| **Deals** | Items under your Deal price that sell every day |
+| **Watchlist** | Your DaylightUI favorites, with today's price and how it changed this week |
+| **Craft** | The best things to make, with a + that puts the materials on your list |
+| **Today** | What needs you, and today's auction gold |
+
+The Buy tab also gets a **Deals only** switch. It uses DaylightUI's own Deal price.
 
 ### The Coffers window
 
 | Tab | What it shows |
 |---|---|
-| **Overview** | Gold on hand, today, the last 30 days and gold on the market, gold over time, where it came from and went, your best moves right now, and a savings goal if you set one |
+| **Overview** | What you made in the range you pick and today, gold on the market, gold over time, where it came from and went, recent activity, a savings goal, and **What to do now** |
 | **Ledger** | Where your gold came from and went, in five views: List, Graph, Days, Items and Characters |
 | **Prices** | One item's price history, how many were listed, sales per day, the cheapest and most expensive days of the week, and your own sales |
-| **What to make** | The recipes of all your characters on this market, with cost, sale price, profit and sales per day |
+| **What to make** | The recipes of all your characters on this market, with cost, sale price, profit, margin and sales per day, and the full sum for one or for as many as you want to make |
 | **Shopping** | The same shopping list, wherever you are |
+
+**What to do now** lists undercut auctions, expired ones to repost, auctions ending soon, auctions that ended on any of your characters, waiting mail, an old full scan, the best craft and the best deal. **Choose what shows** has a switch for each, and lets you set how far ahead "ending soon" looks and when prices count as old.
 
 ### The ledger
 
-- **List:** every entry, with bars and totals by source or by zone. Search it by item, player, quest or note, hide small amounts, and copy it as text. Small loot from the same hour and zone is one line that opens up.
+- **List:** every entry, with bars and totals by source or by zone. Click a bar to see that day. Search by item, player, quest or note, hide small amounts, and copy it into a spreadsheet. Small loot from the same hour and zone is one line that opens up.
 - **Graph:** earned and spent, or your gold over time, by day, week or month. Click a bar to see its entries.
 - **Days:** one line per day, week or month, with the biggest source of each.
-- **Items:** the items you choose to follow, with how many you bought and sold and what that earned and cost you.
-- **Characters:** gold on hand, earned, spent and net for each character.
-- The time range, the character and the source or zone you pick are kept when you switch views. Items can't be split by zone, and Characters always lists everyone. The title line compares the range with the one before it.
+- **Items:** the items you add yourself, or everything you bought and sold in the range, with how many and what that earned and cost you.
+- **Characters:** gold on hand, earned, spent and net for each character. A right-click forgets a character you deleted.
+- The time range and the character are shared with the Overview. A line at the top compares the range with the one before it.
+- Gold you mail between your own characters has its own source and stays out of the totals for all characters. That starts with 0.4.0: older entries stay as they were, but you can move them by hand. Log in once on each character so Coffers knows its full name.
 - **Gold per hour** for the current session, which a `/reload` doesn't restart.
 - Right-click an entry to move it to another source or give it a note. The amount can't be changed.
 - The newest 10,000 entries of each character are kept ready (1,000 to 50,000 in the options). Older ones are packed into an archive for a year, or as long as you choose, and **Load older entries** brings them back for as long as the window is open, to read, search and copy, not to change. All your characters together keep up to 60,000: past that, the oldest entries of characters you aren't playing are archived first. Totals by day are kept for good.
@@ -55,11 +72,11 @@ This page describes version 0.3.1.
 The ledger counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions. DaylightUI's own ledger counts only mail and auctions, so the two show different totals.
 
 ### Tooltips
-- A Coffers section on item tooltips: a suggestion (sell, vendor, disenchant, keep or hold) with a short reason, sales per day, what it disenchants into, the deposit, and how many of your recipes use it. Each line has its own switch.
+- A Coffers section on item tooltips: a suggestion (sell, vendor, disenchant, keep or hold) with a short reason, what to do if you sell something worth keeping, sales per day, what it disenchants into, the deposit, and how many of your recipes use it. Each line has its own switch.
 
 ## Opening the Coffers window
 
-- The minimap button. Right-click it for the options.
+- The minimap button. Its tooltip shows today's gold and what needs you. Right-click it for the options.
 - The Coffers button in the header of DaylightUI's auction window.
 - The coin icon in DaylightUI's bag window.
 - The "Coffers: gold today" data text, in the strip under DaylightUI's minimap. Pick it for a slot in DaylightUI's options, under Minimap and info > Data texts.
@@ -85,12 +102,12 @@ The minimap button, the auction window button and the coin icon each have a swit
 In the game's key bindings, under **EmberSoul Coffers**. None has a key until you set one.
 
 - Open or close Coffers
-- Buy next on the shopping list
+- Open the next item on the shopping list
 - Repost next expired auction
 
 ## Options
 
-In DaylightUI's options, in the **EmberSoul Coffers** section. They are saved in your DaylightUI profile. Prices, gold history, rules and the shopping list are shared by all your characters.
+In DaylightUI's options, in the **EmberSoul Coffers** section, or with the gear in the Coffers window. They are saved in your DaylightUI profile. Prices, gold history, rules and the shopping list are shared by all your characters.
 
 ## Requirements
 
@@ -134,15 +151,18 @@ If DaylightMogul runs your auction house or professions instead of DaylightUI, w
 | `MailWatch.lua` | Tells the ledger what gold in the mail is for |
 | `ShoppingList.lua` | The shopping list |
 | `UI/Charts.lua` | The charts |
+| `UI/Kit.lua` | The dropdowns, lists, boxes and text the pages share |
 | `Tooltip.lua` | The tooltip lines and the suggestion |
 | `AH/SellRules.lua` | Your rules on the Sell tab |
 | `AH/RulesTab.lua` | The Rules tab and its Expired list |
 | `AH/MyAuctions.lua` | Your auctions: expired, repost and undercut alerts |
 | `AH/BuyExtras.lua` | The extras on the Buy tab |
+| `AH/Side.lua` | The side window at the auction house |
 | `AH/ShoppingTab.lua` | The shopping list at the auction house and in the Coffers window |
 | `Craft/Pane.lua` | The panel on the profession window |
 | `Window/Window.lua` | The Coffers window |
 | `Window/Maths.lua` | The numbers behind its pages |
+| `Window/Todo.lua` | What to do now |
 | `Window/Goal.lua` | The savings goal |
 | `Window/Overview.lua` | The Overview page |
 | `Window/LedgerPage.lua` | The Ledger page around its views |
@@ -156,7 +176,7 @@ If DaylightMogul runs your auction house or professions instead of DaylightUI, w
 | `Window/ShoppingPage.lua` | The Shopping page |
 | `Openers.lua` | The minimap button, the auction window button, the bag icon, the data text and the key |
 | `Bindings.xml` | The key bindings |
-| `Media/` | The logo and the coin icon |
+| `Media/` | The logo and the icons |
 
 ## Reporting bugs
 

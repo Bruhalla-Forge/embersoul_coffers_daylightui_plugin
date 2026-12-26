@@ -34,12 +34,17 @@
 -- entry = { t, s = source, c = copper with its sign, d = detail, i = itemID, q =
 --   quantity, z = zone, m = the player's note, o = the source before they moved it }
 -- Beside it, session = { t = start, inn, out, seen = last change or reload }.
+-- chars[key] also has who it is: name, surname (where names have one; nil until the game
+-- said it), realm, class, faction, guid. The other files describe their own fields.
+-- forgotten = { [key] = { name, realm, class, at } }: characters the player let go, so the
+-- copy from the old addon (Import.lua) doesn't bring them back; gone once one logs in again.
 -- Account-wide: ledger = { keep, archiveDays }, followed = { [itemID] = time added },
 -- goal = nil | { name, copper, char, market, at }.
 --
 -- Signals: DataReady(db) when the table is loaded, PlayerReady(me) once per
 -- login when character and market are known, MarketChanged(new, old),
--- DataReset(what) after a reset ("prices" | "gold" | "shopping").
+-- DataReset(what) after a reset ("prices" | "gold" | "shopping"), CharForgotten(charKey)
+-- after a character's data was deleted.
 
 local ADDON, ns = ...
 local Data = ns.Data
@@ -61,7 +66,7 @@ local DAY = 86400
 local floor, max, min = math.floor, math.max, math.min
 
 local db                 -- the same table as Data.db
-local me = {}            -- who is logged in: name, realm, class, classFile, faction, guid, region
+local me = {}            -- who is logged in: name, surname, realm, class, classFile, faction, guid, region
 local charKey            -- this character's key, once found; fixed for the session
 local told = false       -- PlayerReady was fired
 local marketKey          -- the market this character is on, once known
@@ -75,6 +80,7 @@ local DEFAULTS = {
     followed = {},               -- [itemID] = time added
     markets = {},
     chars = {},
+    forgotten = {},              -- [charKey] = who it was
     costBasis = {},              -- [itemID] = { qty, copper }
     vendor = {},                 -- [itemID] = copper
     rules = {},
@@ -259,8 +265,15 @@ function Data.Region()
     return id and REGIONS[id] or nil
 end
 
+-- Whether names have a surname and are the only one of their kind in the whole region.
+local function namesHaveSurname()
+    return RegionalUniqueNamesEnabled ~= nil and RegionalUniqueNamesEnabled() == true
+end
+
 local function readIdentity()
-    me.name = clean((UnitName("player")))
+    local name, second = UnitName("player")
+    me.name = clean(name)
+    me.surname = namesHaveSurname() and clean(second) or nil
     me.realm = clean(GetNormalizedRealmName and GetNormalizedRealmName())
     local className, classFile = UnitClass("player")
     me.class = clean(className)
@@ -270,7 +283,7 @@ local function readIdentity()
     me.region = Data.Region()
 end
 
--- The logged-in character: { name, realm, class, classFile, faction, guid,
+-- The logged-in character: { name, surname, realm, class, classFile, faction, guid,
 -- region }. Fields may be nil. Do not modify.
 function Data.Me()
     return me
@@ -420,6 +433,7 @@ local function touchChar()
     if not Data.CanWrite() then return end
     local c = Data.Char(true)
     c.name = me.name
+    c.surname = me.surname or c.surname
     c.realm = me.realm or c.realm
     c.class = me.classFile or c.class
     c.faction = me.faction or c.faction
@@ -427,6 +441,57 @@ local function touchChar()
     c.market = marketKey
     c.marketChosen = chosen or nil
     c.lastSeen = time()
+    db.forgotten[Data.CharKey()] = nil
+end
+
+---------------------------------------------------------------------------
+-- Another character of the player's, by the name a letter has
+---------------------------------------------------------------------------
+
+-- Small letters for a name, the usual accented ones too.
+local function small(text)
+    text = text:gsub("\195([\128-\158])", function(c)
+        return "\195" .. (c == "\151" and c or string.char(c:byte() + 32))
+    end)
+    return text:lower()
+end
+
+-- "Firstname Surname", "Firstname-Surname", "Name-Realm" or "Name" -> name, the rest | nil,
+-- what is between them
+local function nameParts(text)
+    text = small(text):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+    local first, between, rest = text:match("^([^ %-]+) ?([ %-]) ?(.+)$")
+    if not first then return text end
+    return first, rest, between
+end
+
+-- The character of the player's a letter is from or goes to, never the one you're on. -> its
+-- key, or nil for a stranger. A name without a realm is on your own.
+-- UNVERIFIED: how the game writes the name on a letter here, so every way it can is taken.
+-- Until a character logged in with its surname saved, its first name has to do.
+function Data.OwnChar(name)
+    if not db or clean(name) == nil or type(name) ~= "string" then return nil end
+    local first, rest, between = nameParts(name)
+    local surnames, likely = namesHaveSurname(), nil
+    for key, c in pairs(db.chars) do
+        if key ~= Data.CharKey() and type(c) == "table" and type(c.name) == "string" then
+            local cFirst, cRest = nameParts(c.name)
+            if cFirst == first then
+                local surname = type(c.surname) == "string" and small(c.surname) or cRest
+                local realm = type(c.realm) == "string" and c.realm or nil
+                if not rest then
+                    if surnames or not realm or not me.realm or realm == me.realm then return key end
+                elseif surname and (rest == surname or rest:match("^[^%-]+") == surname) then
+                    return key
+                elseif realm and between == "-" and keyPart(rest) == small(keyPart(realm)) then
+                    return key
+                elseif surnames and not surname then
+                    likely = key
+                end
+            end
+        end
+    end
+    return likely
 end
 
 -- Characters on the current market, me first, then by name. c is nil for me
@@ -555,14 +620,32 @@ local function foldWeek(list, week, minc, qty)
     table.insert(list, i + 5, qty)
 end
 
+-- The points of a saved history, without those a damaged file spoiled | nil: none.
+local function sound(list)
+    if type(list) ~= "table" then return nil end
+    local whole = #list % 3 == 0
+    for i = 1, #list do whole = whole and type(list[i]) == "number" end
+    if whole then return list end
+    local kept = {}
+    for i = 1, #list, 3 do
+        local day, minc, qty = list[i], list[i + 1], list[i + 2]
+        if type(day) == "number" and type(minc) == "number" and type(qty) == "number" then
+            local n = #kept
+            kept[n + 1], kept[n + 2], kept[n + 3] = day, minc, qty
+        end
+    end
+    return kept[1] and kept or nil
+end
+
 -- Folds an item's days before `cut` into weeks and drops weeks before
 -- `oldest`. The price that still held on `cut` becomes its first daily point,
 -- so the days after it read the same as before.
 local function foldItem(row, cut, oldest)
-    local h = row.h
-    local w = type(row.w) == "table" and row.w or {}
-    if type(h) == "table" and h[1] and h[1] < cut then
-        local lastDay = max(Data.Day(row.t), h[#h - 2] or 0)
+    local h = sound(row.h)
+    local w = sound(row.w) or {}
+    row.h = h
+    if h and h[1] and h[1] < cut then
+        local lastDay = max(Data.Day(tonumber(row.t)), h[#h - 2] or 0)
         local kept = {}
         for i = 1, #h, 3 do
             local day, minc, qty = h[i], h[i + 1], h[i + 2]
@@ -789,6 +872,44 @@ function Data.ResetShopping()
     ns.Fire("DataReset", "shopping")
     ns.Fire("ShoppingChanged")
     return true
+end
+
+---------------------------------------------------------------------------
+-- Forgetting a character
+---------------------------------------------------------------------------
+
+-- Deletes everything saved for one character: its gold and its history, items, professions,
+-- auctions and mail. -> true | false, why. One that logs in again starts over.
+function Data.ForgetChar(key)
+    if not Data.CanWrite() then return false, "Nothing can be saved right now." end
+    if key == Data.CharKey() then return false, "You're on this character." end
+    local c = key ~= nil and db.chars[key]
+    if type(c) ~= "table" then return false, "Nothing is saved for this character." end
+    db.chars[key] = nil
+    db.forgotten[key] = { name = c.name, realm = c.realm, class = c.class, at = time() }
+    local goal = type(db.goal) == "table" and db.goal.char == key and db.goal
+    if goal then
+        -- Every character on its auction house saves for it from now on.
+        goal.char, goal.market = nil, goal.market or c.market
+    end
+    if db.shopping.from == key then db.shopping.from = nil end
+    ns.Fire("CharForgotten", key)
+    if goal then ns.Fire("GoalChanged") end
+    ns.Fire("LedgerChanged", key)
+    if ns.Ledger.Tidy then ns.Ledger.Tidy() end   -- there may be room for older entries now
+    return true
+end
+
+-- Whether a character the old addon has (c, under this key) is one the player let go.
+function Data.IsForgotten(key, c)
+    if db.forgotten[key] then return true end
+    for _, f in pairs(db.forgotten) do
+        if type(f) == "table" and f.name ~= nil and f.name == c.name and (f.class == nil or c.class == nil or f.class == c.class)
+                and (f.realm == nil or c.realm == nil or f.realm == c.realm) then
+            return true
+        end
+    end
+    return false
 end
 
 ---------------------------------------------------------------------------

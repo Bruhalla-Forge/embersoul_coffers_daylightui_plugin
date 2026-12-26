@@ -19,9 +19,9 @@
 --
 -- ns.IsMe(charKey) -> bool
 -- Recipes: Live, IsLive, NeedsRead, Characters, Professions, Get, List, Recipe,
---   Schematic, FindByOutput, UsedIn, CooldownLeft, CraftableNow, ProfessionName.
--- Cost: VendorPrice, BasePrice, CraftPrice, UnitPrice, Have, HaveAll, CanMake,
---   Recipe, Warm, Warming, Missing, FloorCost, SourceLabel.
+--   Schematic, Name, FindByOutput, UsedIn, CooldownLeft, CraftableNow, ProfessionName.
+-- Cost: VendorPrice, MerchantItems, BasePrice, CraftPrice, UnitPrice, Have,
+--   CanMake, Recipe, Warm, Warming, FloorCost, SourceLabel.
 -- A price's source is "ah", "vendor" or "craft". Prices are for one, in copper.
 --
 -- Signals: RecipesUpdated(charKey, skillLineID | nil), VendorPricesUpdated(),
@@ -894,6 +894,23 @@ function Recipes.Schematic(recipeID)
                   enchant = row.enchant, unpriceable = row.unpriceable }
 end
 
+-- A recipe's name: as any character saved it, this market's first, else the name of its
+-- spell. nil when neither is known.
+function Recipes.Name(recipeID)
+    recipeID = num(recipeID)
+    if not recipeID then return nil end
+    local other
+    for _, c in pairs(Data.db and Data.db.chars or {}) do
+        for _, p in pairs(type(c) == "table" and type(c.prof) == "table" and c.prof or {}) do
+            local row = type(p) == "table" and type(p.recipes) == "table" and p.recipes[recipeID]
+            local name = type(row) == "table" and str(row.name)
+            if name and marketOK(c) then return name end
+            other = other or name or nil
+        end
+    end
+    return other or str(C_Spell.GetSpellName(recipeID))
+end
+
 function Recipes.FindByOutput(itemID)
     local list = getIndex().out[tonumber(itemID) or 0]
     local out = {}
@@ -949,6 +966,27 @@ local function merchantItemID(i)
         if id and id > 0 then return id end
     end
     return nil
+end
+
+-- What the open merchant sells for gold: { [itemID] = its name, or true while that loads },
+-- and whether every item could be read. Limited items count while there are any left.
+function Cost.MerchantItems()
+    local out, whole = {}, true
+    if type(GetMerchantNumItems) ~= "function" or not C_MerchantFrame
+        or type(C_MerchantFrame.GetItemInfo) ~= "function" then return out, false end
+    local okN, n = pcall(GetMerchantNumItems)
+    n = okN and num(n) or 0
+    for i = 1, n do
+        local ok, info = pcall(C_MerchantFrame.GetItemInfo, i)
+        local id = merchantItemID(i)
+        if not ok or type(info) ~= "table" or not id then
+            whole = false
+        elseif not isTrue(info.hasExtendedCost) and not num(info.currencyID) and (num(info.price) or 0) > 0
+            and num(info.numAvailable) ~= 0 then
+            out[id] = str(info.name) or true
+        end
+    end
+    return out, whole and n > 0
 end
 
 local function captureMerchant()
@@ -1125,13 +1163,6 @@ function Cost.Have(itemID, charKey)
     return n
 end
 
--- Everything on this market: bags, banks and alts.
-function Cost.HaveAll(itemID)
-    if type(Inv.GetOwned) ~= "function" then return 0 end
-    local total = Inv.GetOwned(itemID)
-    return tonumber(total) or 0
-end
-
 local function estimateCanMake(charKey, row)
     if row.unpriceable or type(row.reagents) ~= "table" or #row.reagents == 0 then return nil end
     local best
@@ -1303,35 +1334,6 @@ function Cost.Warming(charKey, skillLineID)
     return warming[tostring(charKey) .. "|" .. tostring(skillLineID)] ~= nil
 end
 
--- Reagents still to get for `count` crafts, counting bags, banks and alts.
-function Cost.Missing(charKey, recipeID, count)
-    count = max(1, floor(tonumber(count) or 1))
-    local out = { rows = {}, total = 0 }
-    local row = Recipes.Recipe(charKey, recipeID)
-    if not row or type(row.reagents) ~= "table" then return out end
-    for _, slot in ipairs(row.reagents) do
-        if type(slot) == "table" and type(slot.ids) == "table" and #slot.ids > 0 then
-            local id, unit = pickSlot(slot)
-            local have = 0
-            for _, iid in ipairs(slot.ids) do have = have + Cost.HaveAll(iid) end
-            local need = (tonumber(slot.qty) or 1) * count
-            local missing = need - have
-            if missing > 0 then
-                local cost = unit and unit * missing or nil
-                out.rows[#out.rows + 1] = { itemID = id, need = need, have = have, missing = missing,
-                                            unit = unit, cost = cost }
-                if cost then out.total = out.total + cost end
-            end
-        end
-    end
-    table.sort(out.rows, function(a, b)
-        local ca, cb = a.cost or -1, b.cost or -1
-        if ca ~= cb then return ca > cb end
-        return a.itemID < b.itemID
-    end)
-    return out
-end
-
 -- What one cost, for a selling rule's "cost" floor: what we paid or made it for
 -- on average, else what crafting it costs now. -> copper, "basis" | "craft" | nil
 function Cost.FloorCost(itemID)
@@ -1363,6 +1365,7 @@ ns.Listen("RecipesUpdated", recipesChanged, "craft costs recipes")
 ns.Listen("MarketChanged", recipesChanged, "craft costs market")
 ns.Listen("DataReady", recipesChanged, "craft costs data")
 ns.Listen("PlayerReady", recipesChanged, "craft costs ready")
+ns.Listen("CharForgotten", recipesChanged, "craft costs forgotten")
 
 ---------------------------------------------------------------------------
 -- Crafted output to cost basis

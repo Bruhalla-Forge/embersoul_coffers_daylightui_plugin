@@ -2,8 +2,9 @@
 --
 -- What to buy. The list remembers recipes with how many of each to make, plus
 -- items added by hand, and works out the materials each time it is read: two
--- recipes sharing a material add up, and what you own (bags, bank and characters
--- on this market) is counted once. It is shared by the whole account.
+-- recipes sharing a material add up, and what you own is counted once. The list is
+-- shared by the whole account; whose bags and bank count for it can be chosen: every
+-- character on this market, the one being played, or one of them.
 --
 -- Saved in db.shopping:
 --   recipes = { { recipeID, charKey, count }, ... }   crafting one takes one off
@@ -11,36 +12,71 @@
 --   removed = { [itemID or "itemID,itemID"] = need }   materials taken off by the player,
 --       a slot that takes several items under all of them; hidden until the recipes
 --       need more than that, or it is added again
---   pending = { [itemID] = { qty, at, have, market } }   bought, still in the mail. It
---       goes down as the items are taken from the mail (have: how many were owned at the
---       last look), and is dropped after three days. It only counts on the market it
---       was bought on.
+--   from    = nil (all characters) | "me" | charKey: whose materials count
+--   pending = { [itemID] = { qty, at, have, market, by } }   bought, still in the mail. It
+--       goes down as the items are taken from the mail (have: how many all characters
+--       owned at the last look), and is dropped after three days. It only counts on the
+--       market it was bought on. by = { [charKey] = how many of qty that character bought };
+--       what no name stands beside counts for everyone.
 --
 --   Shopping.GetList() -> rows, dearest first, what a vendor sells last. Read only:
---       { itemID, name, icon, quality, need, have, missing, unit, cost, source,
---         vendor, manual, recipes = { { recipeID, count, name }, ... },
---         owned, coming, none }
---       have: what the recipes can use of what you own. owned: all you own.
---       coming: bought and in the mail. missing: still to get. manual: added by hand.
---       source: "vendor", "now" (seen this hour) or "usual". none: the last search
---       found nobody selling it.
+--       { itemID, name, icon, quality, need, have, missing, unit, cost, source, age, over,
+--         vendor, manual, recipes = { { recipeID, count, name }, ... }, owned, coming, none,
+--         bags, bank, alts = { { charKey, name, count }, ... },
+--         notCounted = { { charKey, name, count, bought }, ... } }
+--       have: what the recipes can use of what counts. owned: all that counts. coming:
+--       bought and in the mail. missing: still to get. manual: added by hand.
+--       source: "vendor", "now" (seen this hour) or "usual". age: seconds since the
+--       lowest price was seen | nil. over: how many percent today's price is above the
+--       usual one, from 15 on | nil. none: the last search found nobody selling it.
+--       bags, bank: this character's; alts: the others'. Only those who count. notCounted: what
+--       there is, but on someone who doesn't count; bought = true: still in their mail.
 --   Shopping.Total() -> copper, count, unpriced
---   Shopping.Recipes() -> { { index, recipeID, charKey, count, name, icon, unread, ready }, ... }
---       unread: its materials aren't known yet. ready: nothing is missing for it.
+--   Shopping.Group() -> "where" | "recipe" | "none"     Shopping.SetGroup(kind) -> bool
+--   Shopping.Groups() -> { { kind, title, total, unpriced, rows, recipe }, ... }   the list in
+--       the order on screen. Read only. kind: "ah" and "vendor", or "recipe" and "hand", or
+--       "all". total: copper. unpriced: how many of its rows have no price.
+--       A recipe group's recipe is its entry of Recipes(). Every recipe has one, in the order
+--       they were added. Its rows and those of "hand" are tables of their own: this recipe's
+--       share of a row, with need, have, coming, missing, cost and owned of that share, the
+--       row's own name, icon, price and so on, and row = the row of the list. What two
+--       recipes can both use goes to the one added first. Materials it has all of are there
+--       too, with missing = 0. The shares always add up to the row and the totals to Total().
+--   Shopping.Order() -> the list's rows, each once, in the order of the groups
+--   Shopping.Recipes() -> { { index, recipeID, charKey, count, name, icon, unread, who, cost,
+--       unpriced, removed, state, where, words, sell, loses }, ... }   Read only.
+--       who: the maker's name. cost: what is still to buy for it | nil. unpriced: how many of
+--       those materials have no price. removed: how many of its materials were taken off
+--       while they are still short. state: "unread" (its materials aren't known yet),
+--       "removed", "missing", "carried" (the maker has everything in the bags), "bank" (the
+--       rest is in the maker's bank) or "elsewhere" (the rest is on someone else, or in more
+--       than one place; where = who). words: that state for the player | nil.
+--       sell = { cost, sell, cut, profit, loses }: the sum for its count at these prices, and
+--       loses = true, only when that would lose money.
 --   Shopping.AddRecipe(recipeID, charKey | nil, count), Shopping.SetRecipe(index, count),
 --   Shopping.RemoveRecipe(index), Shopping.OnList(recipeID, charKey | nil) -> count, index
+--   Shopping.PutBack(index) -> bool     its taken-off materials are on the list again
 --   Shopping.Add(itemID, qty), Shopping.Remove(itemID), Shopping.ClearAll() -> bool
---   Shopping.Materials(recipeID, charKey | nil, count) -> { { itemID, ids, name, icon,
---       quality, need, have, missing, unit, cost, source, vendor }, ... } | nil, info
---   Shopping.Price(itemID) -> copper | nil, source     Shopping.ItemInfo(itemID) -> name, icon, quality
+--   Shopping.From() -> nil | "me" | charKey     Shopping.SetFrom(who) -> bool
+--   Shopping.FromKey() -> the charKey that counts | nil for all. A character that is
+--       forgotten or on another market: all.
+--   Shopping.Materials(recipeID, charKey | nil, count) -> { { itemID, ids, need, have, coming,
+--       missing, unit, cost, source ... as in a row }, ... } | nil, info
+--       have: all that counts, also past the need.
+--   Shopping.Missing(recipeID, charKey | nil, count) -> materials short, copper, unpriced | nil
+--   Shopping.Price(itemID) -> copper | nil, source, age     Shopping.ItemInfo(itemID) -> name, icon, quality
 --   Shopping.CopyText() -> text     Shopping.Bought(itemID, qty)
 --   Shopping.SearchAll(onProgress(done, total, finished)) -> ok, why
 --   Shopping.Searching() -> done, total | nil
---   Shopping.Next() -> row | nil, why
+--   Shopping.Next() -> row | nil, why     An item bought for a character who doesn't count
+--       is passed over until the auction house closes.
+--   Shopping.Upcoming() -> row | nil, why     what the next press of Next goes to: not the
+--       item it opened before, once that shows on Buy
 --   Shopping.WhyClosed() -> why nothing can be bought from the list right now | nil
 --   Shopping.BuyNext(), Shopping.BuyItem(itemID) -> ok, why. They open the item on
 --       DaylightUI's Buy tab with the amount filled in. They never buy.
--- Signal: ShoppingChanged(), also when prices or what you own changed.
+-- At a merchant who sells something on the list, chat says so once (alerts.vendor).
+-- Signal: ShoppingChanged(), also when prices, what you own or the grouping changed.
 
 local ADDON, ns = ...
 if ns.idle then return end
@@ -52,6 +88,7 @@ local TIMES = " \195\151 "
 local MOST = 9999                 -- the highest amount for a recipe or an item
 local PENDING_FOR = 3 * 86400     -- seconds bought items are waited for
 local FRESH = 3600                -- seconds a seen price counts as today's
+local DEAR = 15                   -- percent above the usual price from which a row says so
 local SEARCH_IDLE = 40            -- seconds without an answer that end a search
 local LOOK_FOR = 20               -- seconds a search on Buy may take
 
@@ -59,12 +96,15 @@ local S = {
     dirty = true,
     list = {}, byItem = {},       -- the rows, and the row an itemID belongs to
     recipes = {},
+    shares = {},                  -- a recipe's entry -> its share of each row; "hand" -> what was added by hand
+    groups = nil, groupsFor = nil, order = nil,   -- the list in groups, made when asked for
     total = 0, unpriced = 0,
     read = {},                    -- recipeID -> { slots, info }, read from the game
     names = {}, noName = {},      -- itemIDs whose names load, or can't
     answer = {},                  -- itemID -> { price, at }: this visit's search
     none = {},                    -- itemID -> true: nobody sells it
     passed = {},                  -- itemID -> true: skipped with Buy next
+    bought = {},                  -- itemID -> how many were bought this visit for the recipes
     opened = nil,                 -- the item Buy next opened last
     look = nil,                   -- its search on Buy, until the item opens there
     search = nil,                 -- the running search
@@ -90,16 +130,24 @@ local function saved()
     return Data.db and Data.db.shopping or nil
 end
 
--- How many of an item are in the mail on this market.
-local function inMail(shop, itemID)
-    local p = shop.pending[itemID]
-    if type(p) ~= "table" or (p.market ~= nil and p.market ~= Data.MarketKey()) then return 0 end
-    return num(p.qty) or 0
-end
-
+-- What all characters on this market own, whoever counts for the list.
 local function owned(itemID)
     local get = ns.Inv.GetOwned
     return type(get) == "function" and num((get(itemID))) or 0
+end
+
+local function charName(charKey)
+    local c = Data.db and Data.db.chars[charKey]
+    if type(c) == "table" and type(c.name) == "string" then return c.name end
+    if charKey == Data.CharKey() and Data.Me().name then return Data.Me().name end
+    return tostring(charKey or "?"):match("^([^%-]+)") or tostring(charKey)
+end
+
+-- "Anna", "Anna and Bert", "Anna, Bert and Carl"
+local function joined(names)
+    local n = #names
+    if n < 2 then return names[1] or "" end
+    return table.concat(names, ", ", 1, n - 1) .. " and " .. names[n]
 end
 
 local function changed()
@@ -110,6 +158,72 @@ end
 local function changedLater()
     S.dirty = true
     ns.Debounce("shopping changed", 0.3, changed, "shopping changed")
+end
+
+---------------------------------------------------------------------------
+-- Whose materials count
+---------------------------------------------------------------------------
+
+-- On this market, or on one that isn't known: the same characters Inv counts.
+local function here(charKey)
+    if charKey == Data.CharKey() then return true end
+    local c = Data.db and Data.db.chars[charKey]
+    local market = Data.MarketKey()
+    return type(c) == "table" and (c.market == nil or market == nil or c.market == market)
+end
+
+function Shopping.From()
+    local shop = saved()
+    local who = shop and shop.from
+    if who == "me" then return who end
+    return type(who) == "string" and here(who) and who or nil
+end
+
+function Shopping.FromKey()
+    local who = Shopping.From()
+    if who == "me" then return Data.CharKey() end
+    return who
+end
+
+function Shopping.SetFrom(who)
+    if not Data.CanWrite() then return false end
+    if who ~= nil and who ~= "me" and not (type(who) == "string" and here(who)) then return false end
+    local shop = saved()
+    if shop.from ~= who then
+        shop.from = who
+        changed()
+    end
+    return true
+end
+
+---------------------------------------------------------------------------
+-- What was bought and is in the mail
+---------------------------------------------------------------------------
+
+-- The note on an item, if it counts on this market.
+local function noteOf(shop, itemID)
+    local p = shop.pending[itemID]
+    if type(p) ~= "table" or (p.market ~= nil and p.market ~= Data.MarketKey()) then return nil end
+    return p
+end
+
+-- Who bought what of a note: { [charKey] = n }, and how many have no name beside them.
+local function buyers(p)
+    local by, left = {}, max(0, num(p.qty) or 0)
+    for key, n in pairs(type(p.by) == "table" and p.by or {}) do
+        n = min(left, max(0, num(n) or 0))
+        if type(key) == "string" and n > 0 then by[key], left = n, left - n end
+    end
+    return by, left
+end
+
+-- How many of an item are in the mail for one character, or for all (charKey nil).
+local function inMail(shop, itemID, charKey)
+    local p = noteOf(shop, itemID)
+    if not p then return 0 end
+    if not charKey then return max(0, num(p.qty) or 0) end
+    local by, loose = buyers(p)
+    return (by[charKey] or 0) + loose
 end
 
 ---------------------------------------------------------------------------
@@ -151,29 +265,39 @@ local function vendorPrice(itemID)
     return type(get) == "function" and num((get(itemID))) or nil
 end
 
+local function usualPrice(itemID)
+    local get = ns.Prices.GetUsual
+    local usual = type(get) == "function" and num((get(itemID))) or nil
+    return usual and usual > 0 and usual or nil
+end
+
 -- What buying one costs. An item a vendor sells is priced at the vendor.
+-- -> copper | nil, source, seconds since the lowest price was seen | nil
 function Shopping.Price(itemID)
     local v = vendorPrice(itemID)
     if v then return v, "vendor" end
-    local a = S.answer[itemID]
-    if a and GetTime() - a.at <= FRESH then return a.price, "now" end
-    local Prices = ns.Prices
-    if type(Prices.GetLowest) == "function" then
-        local low, at = Prices.GetLowest(itemID)
+    local low, at
+    if type(ns.Prices.GetLowest) == "function" then
+        low, at = ns.Prices.GetLowest(itemID)
         low, at = num(low), num(at)
-        if low and low > 0 and at and time() - at <= FRESH then return low, "now" end
     end
-    local usual = type(Prices.GetUsual) == "function" and num((Prices.GetUsual(itemID))) or nil
-    if usual and usual > 0 then return usual, "usual" end
+    local age = at and max(0, time() - at) or nil
+    -- The list's own search, unless a price was seen since. Its clock is finer by a second.
+    local a = S.answer[itemID]
+    local own = a and max(0, GetTime() - a.at)
+    if own and own <= FRESH and not (low and low > 0 and age and age + 1 < own) then return a.price, "now", own end
+    if low and low > 0 and age and age <= FRESH then return low, "now", age end
+    local usual = usualPrice(itemID)
+    if usual then return usual, "usual", age end
     return nil
 end
 
 ---------------------------------------------------------------------------
--- A recipe's materials
+-- What a recipe takes
 ---------------------------------------------------------------------------
 
--- -> slots { { ids, qty }, ... } | nil, info { name, icon } | nil. Nil slots: they
--- can't be read until the profession is opened.
+-- -> slots { { ids, qty }, ... } | nil, info { name, icon, out, ... } | nil. Nil slots:
+-- they can't be read until the profession is opened.
 local function slotsOf(recipeID, charKey)
     local R = ns.Recipes
     if charKey and type(R.Recipe) == "function" then
@@ -193,9 +317,8 @@ end
 
 local function recipeName(recipeID, info)
     if type(info) == "table" and type(info.name) == "string" then return info.name end
-    local name = C_Spell.GetSpellName(recipeID)
-    if ns.IsSecret(name) or type(name) ~= "string" or name == "" then return "Recipe " .. recipeID end
-    return name
+    local find = ns.Recipes.Name
+    return type(find) == "function" and find(recipeID) or ("Recipe " .. recipeID)
 end
 
 -- Of the items that will do for one slot, the cheapest; without prices the first.
@@ -212,46 +335,6 @@ local function pick(ids)
     return best or ids[1], unit, source
 end
 
-function Shopping.Materials(recipeID, charKey, count)
-    recipeID = num(tonumber(recipeID))
-    if not recipeID then return nil end
-    count = amount(count) or 1
-    local slots, info = slotsOf(recipeID, charKey or Data.CharKey())
-    local about = { name = recipeName(recipeID, info), icon = type(info) == "table" and info.icon or nil,
-                    unpriceable = type(info) == "table" and info.unpriceable or nil }
-    if not slots then return nil, about end
-    local out = {}
-    for _, slot in ipairs(slots) do
-        local qty = type(slot) == "table" and num(slot.qty)
-        if qty and type(slot.ids) == "table" and slot.ids[1] then
-            local id, unit, source = pick(slot.ids)
-            local r = { itemID = id, ids = slot.ids, need = qty * count, have = 0, unit = unit, source = source,
-                        vendor = source == "vendor" }
-            for _, any in ipairs(slot.ids) do r.have = r.have + owned(any) end
-            r.missing = max(0, r.need - r.have)
-            r.cost = unit and floor(unit * r.missing) or nil
-            r.name, r.icon, r.quality = Shopping.ItemInfo(id)
-            out[#out + 1] = r
-        end
-    end
-    return out, about
-end
-
----------------------------------------------------------------------------
--- The list
----------------------------------------------------------------------------
-
-local function byCost(a, b)
-    if a.vendor ~= b.vendor then return b.vendor end
-    if a.cost ~= b.cost then
-        if not a.cost then return false end
-        if not b.cost then return true end
-        return a.cost > b.cost
-    end
-    if a.name ~= b.name then return a.name < b.name end
-    return a.itemID < b.itemID
-end
-
 -- What a slot is known by: its item, or all the items it takes. -> key, the items sorted
 local function slotKey(ids)
     local sorted = {}
@@ -260,57 +343,162 @@ local function slotKey(ids)
     return #sorted == 1 and sorted[1] or table.concat(sorted, ","), sorted
 end
 
--- Every recipe's slots, those that take the same items as one group.
+-- Adds a recipe's slots to groups, those that take the same items as one group.
+--   group = { key, ids (sorted), first (as the recipe has them), need, parts }
+--   part  = { entry, group, need }: what one recipe needs of a group, in the order of the recipes
+local function addSlots(groups, byKey, slots, count, entry)
+    for _, slot in ipairs(slots) do
+        local qty = type(slot) == "table" and num(slot.qty)
+        if qty and qty > 0 and type(slot.ids) == "table" and slot.ids[1] then
+            local key, ids = slotKey(slot.ids)
+            local g = byKey[key]
+            if not g then
+                g = { key = key, ids = ids, first = slot.ids, need = 0, parts = {} }
+                byKey[key] = g
+                groups[#groups + 1] = g
+            end
+            local p = g.parts[#g.parts]
+            if not p or p.entry ~= entry then
+                p = { entry = entry, group = g, need = 0 }
+                g.parts[#g.parts + 1] = p
+                entry.parts[#entry.parts + 1] = p
+            end
+            p.need = p.need + qty * count
+            g.need = g.need + qty * count
+        end
+    end
+end
+
+-- Every recipe's slots. -> groups, entries, whether all could be read
 local function gather(shop)
     local groups, byKey, entries, allRead = {}, {}, {}, true
     for index, e in ipairs(shop.recipes) do
         local recipeID, count = num(e.recipeID), amount(e.count)
         if recipeID and count then
             local slots, info = slotsOf(recipeID, e.charKey)
+            info = type(info) == "table" and info or {}
             local entry = { index = index, recipeID = recipeID, charKey = e.charKey, count = count,
-                            name = recipeName(recipeID, info), icon = type(info) == "table" and info.icon or nil,
-                            unread = slots == nil, groups = {} }
+                            who = charName(e.charKey), name = recipeName(recipeID, info), icon = info.icon,
+                            unread = slots == nil, info = info, parts = {} }
             entries[#entries + 1] = entry
-            if not slots then allRead = false end
-            for _, slot in ipairs(slots or {}) do
-                local qty = type(slot) == "table" and num(slot.qty)
-                if qty and qty > 0 and type(slot.ids) == "table" and slot.ids[1] then
-                    local key, ids = slotKey(slot.ids)
-                    local g = byKey[key]
-                    if not g then
-                        g = { key = key, ids = ids, need = 0, recipes = {} }
-                        byKey[key] = g
-                        groups[#groups + 1] = g
-                    end
-                    g.need = g.need + qty * count
-                    if g.recipes[#g.recipes] ~= entry then g.recipes[#g.recipes + 1] = entry end
-                    entry.groups[#entry.groups + 1] = g
-                end
-            end
+            if slots then addSlots(groups, byKey, slots, count, entry) else allRead = false end
         end
     end
     return groups, entries, allRead
 end
 
--- Hands out what you own and what is in the mail. Slots with the fewest choices go
--- first, so nothing is counted twice and little is wasted.
-local function share(groups, shop)
-    table.sort(groups, function(a, b)
+---------------------------------------------------------------------------
+-- Handing out what there is
+---------------------------------------------------------------------------
+
+-- Who has an item, read once for each build: Inv's list by character and the sum of
+-- those who count.
+local function newBook(shop)
+    return { shop = shop, from = Shopping.FromKey(), items = {} }
+end
+
+local function stockOf(book, itemID)
+    local s = book.items[itemID]
+    if s then return s end
+    local where = ns.Inv.Where
+    s = { who = type(where) == "function" and where(itemID).chars or {}, all = 0, counts = 0 }
+    for _, w in ipairs(s.who) do
+        s.all = s.all + w.count
+        if not book.from or w.charKey == book.from then s.counts = s.counts + w.count end
+    end
+    book.items[itemID] = s
+    return s
+end
+
+-- Gives groups what they can use of stock(itemID) and mail(itemID). Those with the fewest
+-- choices go first, so nothing is counted twice and little is wasted. Sets have, coming
+-- and what they are made of: own and post = { [itemID] = n }. -> what is left of the stock
+local function share(groups, stock, mail)
+    local order = {}
+    for i, g in ipairs(groups) do order[i] = g end
+    table.sort(order, function(a, b)
         if #a.ids ~= #b.ids then return #a.ids < #b.ids end
         return a.key < b.key
     end)
-    local own, mail = {}, {}
-    for _, g in ipairs(groups) do
-        g.have, g.coming = 0, 0
+    local own, post = {}, {}
+    for _, g in ipairs(order) do
+        g.have, g.coming, g.own, g.post = 0, 0, {}, {}
         for _, id in ipairs(g.ids) do
-            own[id] = own[id] or owned(id)
+            own[id] = own[id] or stock(id)
             local n = min(own[id], g.need - g.have)
-            own[id], g.have = own[id] - n, g.have + n
+            if n > 0 then own[id], g.have, g.own[id] = own[id] - n, g.have + n, n end
         end
         for _, id in ipairs(g.ids) do
-            mail[id] = mail[id] or inMail(shop, id)
-            local n = min(mail[id], g.need - g.have - g.coming)
-            mail[id], g.coming = mail[id] - n, g.coming + n
+            post[id] = post[id] or mail(id)
+            local n = min(post[id], g.need - g.have - g.coming)
+            if n > 0 then post[id], g.coming, g.post[id] = post[id] - n, g.coming + n, n end
+        end
+    end
+    return own
+end
+
+local function shareCounted(groups, book)
+    return share(groups, function(id) return stockOf(book, id).counts end,
+        function(id) return inMail(book.shop, id, book.from) end)
+end
+
+-- Splits what some groups got between their parts, the recipe added first before the
+-- others. Groups that buy the same item can take different ones (silk only, or silk and
+-- mageweave), so a part may push another one's items over to what that one can use as well:
+-- everything the groups got finds a place, and the parts always add up to it.
+-- Sets have, coming and own = { [itemID] = n } of each part.
+local function split(parts, groups)
+    local lots = {}
+    for _, p in ipairs(parts) do
+        p.got, p.sum, p.takes = {}, 0, {}
+        for _, id in ipairs(p.group.ids) do p.takes[id] = true end
+    end
+    local function pull(p, want, seen)
+        seen[p] = true
+        local got = 0
+        for _, lot in ipairs(lots) do
+            local n = p.takes[lot.id] and min(lot.left, want - got) or 0
+            if n > 0 then lot.left, p.got[lot], got = lot.left - n, (p.got[lot] or 0) + n, got + n end
+        end
+        if got >= want or #groups < 2 then return got end   -- one group: every part takes the same
+        for _, lot in ipairs(lots) do
+            for _, q in ipairs(p.takes[lot.id] and parts or {}) do
+                local has = q.got[lot] or 0
+                if got < want and has > 0 and not seen[q] then
+                    local n = pull(q, min(has, want - got), seen)
+                    q.got[lot], p.got[lot], got = q.got[lot] - n, (p.got[lot] or 0) + n, got + n
+                end
+            end
+        end
+        return got
+    end
+    for _, kind in ipairs({ "own", "post" }) do
+        local sums, ids = {}, {}
+        for _, g in ipairs(groups) do
+            for id, n in pairs(g[kind]) do
+                if not sums[id] then ids[#ids + 1] = id end
+                sums[id] = (sums[id] or 0) + n
+            end
+        end
+        table.sort(ids)
+        for _, id in ipairs(ids) do lots[#lots + 1] = { id = id, left = sums[id], kind = kind } end
+        for _, p in ipairs(parts) do
+            local n
+            repeat
+                n = p.sum < p.need and pull(p, p.need - p.sum, {}) or 0
+                p.sum = p.sum + n
+            until n <= 0
+        end
+    end
+    for _, p in ipairs(parts) do
+        p.have, p.coming, p.own = 0, 0, {}
+        for lot, n in pairs(p.got) do
+            if lot.kind == "own" then
+                p.have = p.have + n
+                if n > 0 then p.own[lot.id] = n end
+            else
+                p.coming = p.coming + n
+            end
         end
     end
 end
@@ -328,13 +516,222 @@ local function takenOff(g, shop, used)
     return true
 end
 
+---------------------------------------------------------------------------
+-- What there is to say about an item and a recipe
+---------------------------------------------------------------------------
+
+-- Fills in a row's price and name, and where the items it can use (ids) are.
+local function describe(r, ids, book)
+    r.unit, r.source, r.age = Shopping.Price(r.itemID)
+    r.vendor = r.source == "vendor"
+    r.none = S.none[r.itemID] == true
+    r.over = nil
+    local usual = r.source == "now" and usualPrice(r.itemID)
+    if usual and r.unit >= usual * (1 + DEAR / 100) then r.over = floor((r.unit / usual - 1) * 100 + 0.5) end
+    r.name, r.icon, r.quality = Shopping.ItemInfo(r.itemID)
+
+    r.owned, r.bags, r.bank, r.alts, r.notCounted = 0, 0, 0, {}, {}
+    local alt, other = {}, {}
+    for _, id in ipairs(ids) do
+        for _, w in ipairs(stockOf(book, id).who) do
+            local counts = not book.from or w.charKey == book.from
+            if counts then r.owned = r.owned + w.count end
+            if counts and w.isMe then
+                r.bags, r.bank = r.bags + w.bags, r.bank + w.bank
+            else
+                local to, known = counts and r.alts or r.notCounted, counts and alt or other
+                local e = known[w.charKey or w.name]
+                if not e then
+                    e = { charKey = w.charKey, name = w.name, count = 0 }
+                    known[w.charKey or w.name] = e
+                    to[#to + 1] = e
+                end
+                e.count = e.count + w.count
+            end
+        end
+    end
+    if not book.from then return r end
+    local bought, keys = {}, {}
+    for _, id in ipairs(ids) do
+        local p = noteOf(book.shop, id)
+        for key, n in pairs(p and (buyers(p)) or {}) do
+            if key ~= book.from then
+                if not bought[key] then keys[#keys + 1] = key end
+                bought[key] = (bought[key] or 0) + n
+            end
+        end
+    end
+    table.sort(keys)
+    for _, key in ipairs(keys) do
+        r.notCounted[#r.notCounted + 1] = { charKey = key, name = charName(key), count = bought[key], bought = true }
+    end
+    return r
+end
+
+-- Where the materials the recipes got are, for each part: first from its maker's bags,
+-- then the maker's bank, then whoever else counts. Nothing is there for two recipes.
+local function locate(entries, book)
+    local left = {}   -- itemID -> { [charKey] = { bags, bank, name } }
+    local function places(id)
+        if not left[id] then
+            left[id] = {}
+            for i, w in ipairs(stockOf(book, id).who) do
+                if not book.from or w.charKey == book.from then
+                    left[id][i] = { charKey = w.charKey, name = w.name, bags = w.bags, bank = w.bank }
+                end
+            end
+        end
+        return left[id]
+    end
+    -- the characters keep their places in Inv's list, so there can be holes in it
+    local function each(id, fn)
+        for i = 1, #stockOf(book, id).who do
+            local w = places(id)[i]
+            if w then fn(w) end
+        end
+    end
+    for _, e in ipairs(entries) do e.inBank, e.on, e.names = 0, {}, {} end
+    local function walk(where)
+        for _, e in ipairs(entries) do
+            for _, p in ipairs(e.parts) do
+                for _, id in ipairs(p.group.ids) do
+                    each(id, function(w)
+                        local mine = w.charKey == e.charKey
+                        for _, spot in ipairs(where == "others" and { "bags", "bank" } or { where }) do
+                            local n = min(w[spot], p.own[id] or 0)
+                            if n > 0 and mine == (where ~= "others") then
+                                w[spot], p.own[id] = w[spot] - n, p.own[id] - n
+                                if where == "bank" then e.inBank = e.inBank + n end
+                                if where == "others" and not e.on[w.name] then
+                                    e.on[w.name] = true
+                                    e.names[#e.names + 1] = w.name
+                                end
+                            end
+                        end
+                    end)
+                end
+            end
+        end
+    end
+    walk("bags")
+    walk("bank")
+    walk("others")
+end
+
+-- The state of a recipe and the words for it.
+local function judge(e)
+    if e.unread then
+        e.state, e.words = "unread", "open its profession once"
+        return
+    end
+    local short, waits = false, false
+    for _, p in ipairs(e.parts) do
+        if p.have + p.coming < p.need then
+            if p.group.off then e.removed = e.removed + 1 else short = true end
+        elseif p.have < p.need then
+            waits = true
+        end
+    end
+    if e.removed > 0 then
+        e.state = "removed"
+        e.words = e.removed == 1 and "1 material taken off" or e.removed .. " materials taken off"
+    elseif short or waits then
+        e.state, e.words = "missing", not short and "the rest is in the mail" or nil
+    elseif #e.names > 0 then
+        e.state, e.where = "elsewhere", joined(e.names)
+        e.words = "the rest is " .. (e.inBank > 0 and "in the bank and " or "") .. "on " .. e.where
+    elseif e.inBank > 0 then
+        e.state, e.words = "bank", "the rest is in the bank"
+    else
+        e.state, e.words = "carried", "all materials here"
+    end
+end
+
+-- What making a recipe's count costs and brings at the prices of the list. Kept only when
+-- it loses money. All its materials count, also those you have: they could be sold.
+local function weigh(e)
+    local info = e.info
+    if e.unread or info.unpriceable or info.enchant or not num(info.out) then return end
+    local cost = 0
+    for _, p in ipairs(e.parts) do
+        local unit = select(2, pick(p.group.first))
+        if not unit then return end
+        cost = cost + unit * p.need
+    end
+    local usual = usualPrice(info.out)
+    if not usual then return end
+    local low = num(info.qMin) or 1
+    local sell = floor(usual * e.count * (low + (num(info.qMax) or low)) / 2)
+    local cut = floor(sell * Data.Cut())
+    local profit = sell - cut - floor(cost)
+    if profit >= 0 then return end
+    e.loses, e.sell = true, { cost = floor(cost), sell = sell, cut = cut, profit = profit, loses = true }
+end
+
+---------------------------------------------------------------------------
+-- The list
+---------------------------------------------------------------------------
+
+local function byCost(a, b)
+    if (a.missing > 0) ~= (b.missing > 0) then return a.missing > 0 end
+    if a.vendor ~= b.vendor then return b.vendor end
+    if a.cost ~= b.cost then
+        if not a.cost then return false end
+        if not b.cost then return true end
+        return a.cost > b.cost
+    end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.itemID < b.itemID
+end
+
+-- What a share says like the row it is part of.
+local SAME = { "itemID", "name", "icon", "quality", "unit", "source", "age", "over", "vendor", "none", "owned", "bags",
+               "bank", "alts", "notCounted" }
+
+-- Splits a row between its recipes and what was added by hand. The shares of the cost are
+-- cut from the running sum, so they add up to the row's.
+local function shareRow(r, parts, shares)
+    local got, order = {}, {}
+    local function of(who, recipe)
+        local s = got[who]
+        if not s then
+            s = { need = 0, have = 0, coming = 0, manual = recipe == nil, recipes = { recipe }, row = r }
+            for _, key in ipairs(SAME) do s[key] = r[key] end
+            got[who] = s
+            order[#order + 1] = who
+        end
+        return s
+    end
+    for _, p in ipairs(parts) do
+        local e = p.entry
+        local s = got[e]
+        if not s then
+            local recipe = { recipeID = e.recipeID, count = e.count, name = e.name }
+            r.recipes[#r.recipes + 1] = recipe
+            s = of(e, recipe)
+        end
+        s.need, s.have, s.coming = s.need + p.need, s.have + p.have, s.coming + p.coming
+    end
+    if r.manualQty > 0 then of("hand").need = r.manualQty end
+    local sum = 0
+    for _, who in ipairs(order) do
+        local s = got[who]
+        s.missing = s.need - s.have - s.coming
+        s.cost = r.unit and floor(r.unit * (sum + s.missing)) - floor(r.unit * sum) or nil
+        sum = sum + s.missing
+        shares[who] = shares[who] or {}
+        shares[who][#shares[who] + 1] = s
+    end
+end
+
 local function build()
     local shop = saved()
-    local rows, byID, byItem = {}, {}, {}
+    local book = newBook(shop)
+    local rows, byID, byItem, shares = {}, {}, {}, {}
     local function row(id)
         local r = byID[id]
         if not r then
-            r = { itemID = id, groups = {}, recipeNeed = 0, have = 0, coming = 0, manualQty = 0, recipes = {} }
+            r = { itemID = id, groups = {}, recipeNeed = 0, have = 0, coming = 0, manualQty = 0, allMissing = 0, recipes = {} }
             byID[id] = r
             rows[#rows + 1] = r
         end
@@ -343,18 +740,20 @@ local function build()
 
     local groups, entries, allRead = gather(shop)
     local used = {}
-    share(groups, shop)
+    if book.from then   -- what is missing by everybody's stock, for what was bought
+        share(groups, function(id) return stockOf(book, id).all end, function(id) return inMail(shop, id) end)
+        for _, g in ipairs(groups) do g.allMissing = g.need - g.have - g.coming end
+    end
+    shareCounted(groups, book)
     for _, g in ipairs(groups) do
-        if not takenOff(g, shop, used) then
-            local r = row((pick(g.ids)))
+        g.off = takenOff(g, shop, used)
+        if g.off then
+            split(g.parts, { g })
+        else
+            local r = row((pick(g.first)))
             r.recipeNeed, r.have, r.coming = r.recipeNeed + g.need, r.have + g.have, r.coming + g.coming
+            r.allMissing = r.allMissing + (g.allMissing or g.need - g.have - g.coming)
             r.groups[#r.groups + 1] = g
-            for _, e in ipairs(g.recipes) do
-                if not r.recipes[e] then
-                    r.recipes[e] = true
-                    r.recipes[#r.recipes + 1] = { recipeID = e.recipeID, count = e.count, name = e.name }
-                end
-            end
         end
     end
     for id, qty in pairs(shop.items) do
@@ -364,20 +763,31 @@ local function build()
 
     local list, total, unpriced = {}, 0, 0
     for _, r in ipairs(rows) do
-        r.recipeMissing = max(0, r.recipeNeed - r.have - r.coming)
+        r.recipeMissing = r.recipeNeed - r.have - r.coming
         r.need = r.recipeNeed + r.manualQty
         r.missing = r.recipeMissing + r.manualQty
         r.manual = r.manualQty > 0
+        r.ids = { r.itemID }
+        local listed, parts = { [r.itemID] = true }, {}
         for _, g in ipairs(r.groups) do
-            for _, id in ipairs(g.ids) do byItem[id] = byItem[id] or r end
+            for _, id in ipairs(g.ids) do
+                byItem[id] = byItem[id] or r
+                if not listed[id] then listed[id], r.ids[#r.ids + 1] = true, id end
+            end
+            for _, p in ipairs(g.parts) do
+                parts[#parts + 1] = p
+                p.place = #parts
+            end
         end
+        table.sort(parts, function(a, b)
+            if a.entry.index ~= b.entry.index then return a.entry.index < b.entry.index end
+            return a.place < b.place
+        end)
+        split(parts, r.groups)
+        describe(r, r.ids, book)
+        r.cost = r.unit and floor(r.unit * r.missing) or nil
+        shareRow(r, parts, shares)
         if r.missing > 0 then
-            r.owned = owned(r.itemID)
-            r.unit, r.source = Shopping.Price(r.itemID)
-            r.vendor = r.source == "vendor"
-            r.cost = r.unit and floor(r.unit * r.missing) or nil
-            r.none = S.none[r.itemID] == true
-            r.name, r.icon, r.quality = Shopping.ItemInfo(r.itemID)
             list[#list + 1] = r
             if r.cost then total = total + r.cost else unpriced = unpriced + 1 end
         end
@@ -385,20 +795,30 @@ local function build()
     for _, r in ipairs(rows) do byItem[r.itemID] = r end   -- an item's own row before one it could stand in for
     table.sort(list, byCost)
 
+    locate(entries, book)
     for _, e in ipairs(entries) do
-        e.ready = not e.unread
-        for _, g in ipairs(e.groups) do
-            if g.have < g.need then e.ready = false end
+        e.removed, e.unpriced = 0, 0
+        judge(e)
+        weigh(e)
+        local short = false
+        for _, s in ipairs(shares[e] or {}) do
+            if s.missing > 0 then
+                short = true
+                if s.cost then e.cost = (e.cost or 0) + s.cost else e.unpriced = e.unpriced + 1 end
+            end
         end
-        e.groups = nil
+        if not short then e.cost = nil end
+        e.info, e.parts, e.inBank, e.on, e.names = nil, nil, nil, nil, nil
     end
+    for _, g in ipairs(groups) do g.parts, g.own, g.post = nil, nil, nil end
     -- Nothing to hide any more: only sure once every recipe could be read.
     if allRead and Data.CanWrite() then
         for key in pairs(shop.removed) do
             if not used[key] then shop.removed[key] = nil end
         end
     end
-    S.list, S.byItem, S.recipes, S.total, S.unpriced = list, byItem, entries, total, unpriced
+    S.list, S.byItem, S.recipes, S.shares, S.total, S.unpriced = list, byItem, entries, shares, total, unpriced
+    S.groups, S.order = nil, nil
     S.dirty = false
 end
 
@@ -421,10 +841,136 @@ function Shopping.Recipes()
     return S.recipes
 end
 
+---------------------------------------------------------------------------
+-- The list in groups
+---------------------------------------------------------------------------
+
+local GROUPINGS = { where = true, recipe = true, none = true }
+
+function Shopping.Group()
+    local kind = ns.Opt("shop.group")
+    return GROUPINGS[kind] and kind or "where"
+end
+
+function Shopping.SetGroup(kind)
+    if not GROUPINGS[kind] then return false end
+    return Shopping.Group() == kind or ns.SetOpt("shop.group", kind)
+end
+
+ns.Listen("SettingsChanged", function(path)
+    if type(path) ~= "string" or path == "shop" or path == "shop.group" then ns.Fire("ShoppingChanged") end
+end, "shopping grouping")
+
+local function newGroup(kind, title, rows, recipe)
+    local g = { kind = kind, title = title, rows = rows, recipe = recipe, total = 0, unpriced = 0 }
+    for _, r in ipairs(rows) do
+        if r.missing > 0 then
+            if r.cost then g.total = g.total + r.cost else g.unpriced = g.unpriced + 1 end
+        end
+    end
+    return g
+end
+
+local function makeGroups(kind)
+    local out = {}
+    local function add(...) out[#out + 1] = newGroup(...) end
+    if kind == "recipe" then
+        for _, e in ipairs(S.recipes) do
+            local rows = S.shares[e] or {}
+            table.sort(rows, byCost)
+            add("recipe", e.name, rows, e)
+        end
+        local hand = S.shares.hand
+        if hand then
+            table.sort(hand, byCost)
+            add("hand", "Added by hand", hand)
+        end
+        return out
+    end
+    local buy, vendor = {}, {}
+    for _, r in ipairs(S.list) do
+        local to = kind == "where" and r.vendor and vendor or buy
+        to[#to + 1] = r
+    end
+    if #buy > 0 then
+        if kind == "where" then add("ah", "Auction house", buy) else add("all", "All items", buy) end
+    end
+    if #vendor > 0 then add("vendor", "From a vendor", vendor) end
+    return out
+end
+
+function Shopping.Groups()
+    fresh()
+    local kind = Shopping.Group()
+    if not S.groups or S.groupsFor ~= kind then
+        S.groups, S.groupsFor, S.order = makeGroups(kind), kind, nil
+    end
+    return S.groups
+end
+
+function Shopping.Order()
+    local groups = Shopping.Groups()
+    if not S.order then
+        local out, listed = {}, {}
+        for _, g in ipairs(groups) do
+            for _, r in ipairs(g.rows) do
+                r = r.row or r
+                if r.missing > 0 and not listed[r] then
+                    listed[r] = true
+                    out[#out + 1] = r
+                end
+            end
+        end
+        S.order = out
+    end
+    return S.order
+end
+
 function Shopping.CopyText()
     local lines = {}
-    for _, r in ipairs(Shopping.GetList()) do lines[#lines + 1] = r.missing .. TIMES .. r.name end
+    for _, r in ipairs(Shopping.Order()) do lines[#lines + 1] = r.missing .. TIMES .. r.name end
     return table.concat(lines, "\n")
+end
+
+---------------------------------------------------------------------------
+-- One recipe's materials, on the list or not
+---------------------------------------------------------------------------
+
+function Shopping.Materials(recipeID, charKey, count)
+    recipeID = num(tonumber(recipeID))
+    if not recipeID then return nil end
+    count = amount(count) or 1
+    local slots, info = slotsOf(recipeID, charKey or Data.CharKey())
+    local known = type(info) == "table" and info or {}
+    local about = { name = recipeName(recipeID, info), icon = known.icon, unpriceable = known.unpriceable }
+    local shop = saved()
+    if not slots or not shop then return nil, about end
+    local groups, book = {}, newBook(shop)
+    addSlots(groups, {}, slots, count, { parts = {} })
+    local left = shareCounted(groups, book)
+    local out = {}
+    for _, g in ipairs(groups) do
+        local r = { itemID = (pick(g.first)), ids = g.ids, need = g.need, have = g.have, coming = g.coming }
+        r.missing = r.need - r.have - r.coming
+        for _, id in ipairs(g.ids) do r.have, left[id] = r.have + left[id], 0 end   -- what is over shows too
+        describe(r, g.ids, book)
+        r.cost = r.unit and floor(r.unit * r.missing) or nil
+        out[#out + 1] = r
+    end
+    return out, about
+end
+
+function Shopping.Missing(recipeID, charKey, count)
+    local rows = Shopping.Materials(recipeID, charKey, count)
+    if not rows then return nil end
+    local n, copper, unpriced = 0, 0, 0
+    for _, r in ipairs(rows) do
+        if r.missing > 0 then
+            n = n + 1
+            if r.cost then copper = copper + r.cost else unpriced = unpriced + 1 end
+        end
+    end
+    return n, copper, unpriced
 end
 
 ---------------------------------------------------------------------------
@@ -490,6 +1036,25 @@ function Shopping.SetRecipe(index, count)
     return true
 end
 
+-- For every recipe, as the x takes it off for every recipe.
+function Shopping.PutBack(index)
+    local shop = saved()
+    local e = shop and shop.recipes[index]
+    if not e or not Data.CanWrite() then return false end
+    local did = false
+    for _, slot in ipairs(slotsOf(e.recipeID, e.charKey) or {}) do
+        local ids = type(slot) == "table" and type(slot.ids) == "table" and slot.ids or {}
+        local key = ids[1] and slotKey(ids)
+        if key and shop.removed[key] ~= nil then
+            shop.removed[key] = nil
+            did = true
+            for _, id in ipairs(ids) do S.passed[id] = nil end
+        end
+    end
+    if did then changed() end
+    return did
+end
+
 function Shopping.Add(itemID, qty)
     itemID, qty = num(tonumber(itemID)), amount(qty or 1)
     if not itemID or itemID < 1 or not qty or not Data.CanWrite() then return false end
@@ -537,18 +1102,53 @@ end
 -- Things that arrive, are bought or are used up
 ---------------------------------------------------------------------------
 
--- A purchase that went through: the recipes' share waits for the mail, the rest
--- comes off what was added by hand.
+-- What the recipes still need of a row with only one character counting.
+local function shortFor(shop, r, charKey)
+    local n = r.recipeNeed
+    for _, id in ipairs(r.ids) do
+        for _, w in ipairs(ns.Inv.Where(id).chars) do
+            if w.charKey == charKey then n = n - w.count end
+        end
+        n = n - inMail(shop, id, charKey)
+    end
+    return max(0, n)
+end
+
+-- What the recipes of a row take from a purchase before any of it comes off what was added
+-- by hand: as much as the list asks for them. extra: how much they took this visit without
+-- it counting, because the list counts somebody else.
+local function forRecipes(r, extra)
+    return max(r.allMissing, r.recipeMissing - extra)
+end
+
+-- How many of a row were bought this visit and don't count for the list, because it counts
+-- somebody else.
+local function boughtApart(r)
+    local from, n = Shopping.FromKey(), 0
+    if not from or from == Data.CharKey() then return 0 end
+    for _, id in ipairs(r.ids) do n = n + (S.bought[id] or 0) end
+    return n
+end
+
+-- A purchase that went through: the recipes' share waits for the mail, the rest comes off
+-- what was added by hand. The note in pending holds as much as the recipes could use by any choice of who
+-- counts, so another choice later still knows what is on its way.
 function Shopping.Bought(itemID, qty)
     itemID, qty = num(tonumber(itemID)), num(tonumber(qty))
     if not itemID or not qty or qty < 1 or not Data.CanWrite() then return end
     fresh()
     local shop, r = saved(), S.byItem[itemID]
     if not r then return end
-    local toRecipes = min(qty, r.recipeMissing)
-    if toRecipes > 0 then
-        shop.pending[itemID] = { qty = inMail(shop, itemID) + toRecipes, at = time(), have = owned(itemID),
-                                 market = Data.MarketKey() }
+    local me = Data.CharKey()
+    local toRecipes = min(qty, forRecipes(r, boughtApart(r)))
+    local toMail = min(qty, max(r.allMissing, r.recipeMissing, shortFor(shop, r, me)))
+    if toMail > 0 then
+        local p = noteOf(shop, itemID)
+        local by = p and (buyers(p)) or {}
+        by[me] = (by[me] or 0) + toMail
+        shop.pending[itemID] = { qty = inMail(shop, itemID) + toMail, at = time(), have = owned(itemID),
+                                 market = Data.MarketKey(), by = by }
+        S.bought[itemID] = (S.bought[itemID] or 0) + toMail
     end
     local left = amount(shop.items[itemID])
     if left and qty > toRecipes then
@@ -562,16 +1162,21 @@ end
 D.OnBought(function(itemID, qty) Shopping.Bought(itemID, qty) end, "shopping bought")
 
 local vendorBase            -- itemID -> owned, for hand-added items while at a merchant
+local vendorApart = {}      -- itemID -> how many the recipes took at this merchant without it counting
 
 -- What was bought at a merchant comes off the hand-added amounts too, past what the
--- recipes took.
+-- recipes took, as in Bought. How many were bought is seen by what all characters have.
 local function countVendorBuys(shop)
     if not vendorBase then return end
+    local from = Shopping.FromKey()
+    local apart = from ~= nil and from ~= Data.CharKey()
     for id, had in pairs(vendorBase) do
         local now, left = owned(id), amount(shop.items[id])
         if left and now > had then
             local r = S.byItem[id]
-            local extra = now - had - (r and r.recipeMissing or 0)
+            local taken = r and min(now - had, forRecipes(r, vendorApart[id] or 0)) or 0
+            if apart then vendorApart[id] = (vendorApart[id] or 0) + taken end
+            local extra = now - had - taken
             if extra > 0 then shop.items[id] = left > extra and left - extra or nil end
         end
         vendorBase[id] = now
@@ -637,8 +1242,20 @@ local function atMailbox()
     return mailShut ~= nil and GetTime() - mailShut < 3
 end
 
+-- Takes n arrived items off a note. A mailbox holds only what its own character bought, so
+-- that and what has no name beside it go down, never another character's.
+local function takeOff(p, n)
+    local by, loose = buyers(p)
+    local me = Data.CharKey()
+    local mine = min(n, by[me] or 0)
+    by[me] = (by[me] or 0) > mine and by[me] - mine or nil
+    p.by = next(by) and by or nil
+    p.qty = p.qty - mine - min(n - mine, loose)
+end
+
 -- Mail that arrived: more owned than at the last look, at a mailbox. What comes from
--- anywhere else isn't what was bought.
+-- anywhere else isn't what was bought. Always by what all characters have: a change of
+-- who counts for the list is no delivery.
 local function countArrivals(shop)
     local now, market = time(), Data.MarketKey()
     for id, p in pairs(shop.pending) do
@@ -654,10 +1271,10 @@ local function countArrivals(shop)
                     local n = min(more, b.n)
                     more, b.n = more - n, b.n - n
                 end
-                qty = qty - more
+                if more > 0 then takeOff(p, more) end
             end
-            p.have, p.qty = have, qty
-            if qty <= 0 then shop.pending[id] = nil end
+            p.have = have
+            if p.qty <= 0 then shop.pending[id] = nil end
         end
     end
 end
@@ -671,15 +1288,52 @@ ns.Listen("InventoryChanged", function()
     changedLater()
 end, "shopping arrivals")
 
+-- One line about what this vendor sells and the list still needs.
+local MOST_NAMES = 3
+local toldVendor = true     -- said, or nothing to say, for this visit
+
+local function vendorLine()
+    if toldVendor or not ns.Opt("alerts.vendor") then return end
+    local sells, whole = ns.Cost.MerchantItems()
+    local names, n = {}, 0
+    for _, r in ipairs(Shopping.Order()) do
+        local theirs = sells[r.itemID]
+        if theirs then
+            n = n + 1
+            if n <= MOST_NAMES then names[n] = type(theirs) == "string" and theirs or r.name end
+        end
+    end
+    toldVendor = whole or n > 0
+    if n == 0 then return end
+    if n > MOST_NAMES then names[MOST_NAMES + 1] = (n - MOST_NAMES) .. " more" end
+    ns.Print(n == 1 and "%s is on your shopping list. This vendor sells it."
+        or "%s are on your shopping list. This vendor sells them.", joined(names))
+end
+
+-- The names and prices come in a moment after the window opens, some only with an update.
+local function vendorLineSoon()
+    if not toldVendor then ns.Debounce("shopping vendor line", 0.8, vendorLine, "shopping vendor line") end
+end
+ns.On("MERCHANT_UPDATE", vendorLineSoon, "shopping vendor line")
+
 ns.On("MERCHANT_SHOW", function()
-    vendorBase = {}
+    vendorBase, vendorApart = {}, {}
     local shop = saved()
     fresh()
     for id in pairs(shop and shop.items or {}) do vendorBase[id] = owned(id) end
+    toldVendor = shop == nil
+    vendorLineSoon()
+end, "shopping merchant")
+-- The next purchase is measured by the rows as they are now, also with no list on screen.
+ns.Listen("ShoppingChanged", function()
+    if not vendorBase then return end
+    fresh()
+    for id in pairs(saved() and saved().items or {}) do vendorBase[id] = vendorBase[id] or owned(id) end
 end, "shopping merchant")
 -- The bags are read a moment after the last purchase.
 ns.On("MERCHANT_CLOSED", function()
     local was = vendorBase
+    toldVendor = true
     ns.After(1.5, function()
         if vendorBase == was then vendorBase = nil end
     end, "shopping merchant")
@@ -725,7 +1379,7 @@ end
 local WHY_NOT = {
     closed = "Open the auction house first.",
     off = "DaylightUI's auction house is off.",
-    window = "Buy next needs DaylightUI's auction window.",
+    window = "This needs DaylightUI's auction window.",
 }
 
 -- Why nothing can be bought from the list right now | nil.
@@ -790,13 +1444,16 @@ end
 -- Buy next
 ---------------------------------------------------------------------------
 
--- The item Buy next opened comes first while it needs more, then the list in order.
--- With everything skipped once it starts over.
+-- The item Buy next opened comes first while it needs more, then the list in the order on
+-- screen. With everything skipped once it starts over. What was bought already for someone
+-- who doesn't count isn't offered twice.
 function Shopping.Next()
-    local list = Shopping.GetList()
-    local first, unpassed
+    local list = Shopping.Order()
+    local first, unpassed, apart
     for _, r in ipairs(list) do
-        if not r.vendor and not r.none then
+        if boughtApart(r) >= r.missing then
+            apart = true
+        elseif not r.vendor and not r.none then
             first = first or r
             if not S.passed[r.itemID] then
                 if r.itemID == S.opened then return r end
@@ -805,11 +1462,30 @@ function Shopping.Next()
         end
     end
     if first then return unpassed or first end
-    if #list == 0 then return nil, "Your shopping list is empty." end
+    if #list == 0 then
+        return nil, #S.recipes > 0 and "There is nothing left to buy." or "Your shopping list is empty."
+    end
+    if apart then
+        return nil, "You bought what's left. It isn't counted, because the list counts only " .. charName(Shopping.FromKey()) .. "."
+    end
     for _, r in ipairs(list) do
         if not r.vendor then return nil, "Nobody is selling what's left on your list." end
     end
     return nil, "Everything left comes from a vendor."
+end
+
+-- The row the next press goes to. Next opens an item that is already open on Buy again only
+-- to skip it, so while one is open the button names the one after it.
+function Shopping.Upcoming()
+    local r, why = Shopping.Next()
+    if not r then return nil, why end
+    local open, id = D.Tab() == "buy" and D.Buy.Open(), r.itemID
+    if S.opened ~= id or not (open and open.itemID == id or S.look and S.look.id == id) then return r end
+    local was = S.passed[id]
+    S.passed[id] = true
+    r = Shopping.Next()
+    S.passed[id] = was
+    return r
 end
 
 ---------------------------------------------------------------------------
@@ -900,7 +1576,8 @@ end
 
 local function openRow(r)
     S.look = { id = r.itemID, name = r.name, at = GetTime() }   -- the search may go out within the call
-    local ok, why = D.OpenOnBuy(r.itemID, r.missing)
+    local left = r.missing - boughtApart(r)
+    local ok, why = D.OpenOnBuy(r.itemID, left > 0 and left or r.missing)
     if ok then S.opened = r.itemID else S.look = nil end
     return ok, why
 end
@@ -963,6 +1640,7 @@ D.OnAuction("Closed", function()
     wipe(S.answer)
     wipe(S.none)
     wipe(S.passed)
+    wipe(S.bought)
     S.opened, S.look = nil, nil
     changedLater()
 end, "shopping auction house closed")
@@ -972,11 +1650,25 @@ ns.Listen("VendorPricesUpdated", function() changedLater() end, "shopping vendor
 ns.Listen("RecipesUpdated", function() changedLater() end, "shopping recipes")
 ns.Listen("PlayerReady", function() changedLater() end, "shopping login")
 ns.Listen("MarketChanged", function() changedLater() end, "shopping market")
+-- What a forgotten character bought went with it.
+ns.Listen("CharForgotten", function(charKey)
+    local shop = saved()
+    for id, p in pairs(shop and Data.CanWrite() and shop.pending or {}) do
+        if type(p) == "table" and type(p.by) == "table" and p.by[charKey] ~= nil then
+            local by = buyers(p)
+            p.qty = (num(p.qty) or 0) - (by[charKey] or 0)
+            p.by[charKey] = nil
+            if p.qty <= 0 then shop.pending[id] = nil end
+        end
+    end
+    changedLater()
+end, "shopping forgotten")
 -- ShoppingChanged follows this one, so the list only has to be marked.
 ns.Listen("DataReset", function(what)
     if what ~= "shopping" then return end
     S.dirty, S.opened, S.look = true, nil, nil
     wipe(S.passed)
+    wipe(S.bought)
 end, "shopping reset")
 
 -- The prices of items on the list stay when old ones are cleaned up.
@@ -990,13 +1682,17 @@ ns.Probe.Register("shopping", function(add)
     if not shop then return add("saved data not loaded") end
     local copper, count, unpriced = Shopping.Total()
     add("rows: %d, total %s, without a price: %d", count, D.Money(copper, { color = false }), unpriced)
+    add("counts: %s (saved: %s), grouped by %s", tostring(Shopping.FromKey() or "everybody"), tostring(shop.from), Shopping.Group())
     for _, e in ipairs(Shopping.Recipes()) do
-        add("recipe %s x%d for %s%s", e.name, e.count, tostring(e.charKey), e.unread and " (materials unknown)" or "")
+        add("recipe %s x%d for %s: %s", e.name, e.count, tostring(e.charKey), e.state .. (e.words and ", " .. e.words or ""))
     end
     for id, qty in pairs(shop.items) do add("by hand: %s x%s", tostring(id), tostring(qty)) end
     for id, need in pairs(shop.removed) do add("taken off: %s at a need of %s", tostring(id), tostring(need)) end
     for id, p in pairs(shop.pending) do
-        add("in the mail: %s x%s, owned %s, bought %s", tostring(id), tostring(p.qty), tostring(p.have), tostring(p.at))
+        local who = {}
+        for key, n in pairs(buyers(p)) do who[#who + 1] = key .. " " .. n end
+        add("in the mail: %s x%s, owned %s, bought %s, by %s", tostring(id), tostring(p.qty), tostring(p.have), tostring(p.at),
+            #who > 0 and table.concat(who, ", ") or "someone")
     end
     add("search running: %s; opened by Buy next: %s", tostring(S.search ~= nil), tostring(S.opened))
 end)

@@ -4,7 +4,8 @@
 -- window you use (DaylightUI's, the game's, another addon's) makes the same game
 -- calls, and hooks behind those tell the ledger what is about to move:
 --   * TakeInboxMoney and AutoLootMailItem: a letter's gold, by what kind of letter
---     it is (auction sale, outbid refund, from a player, other);
+--     it is (auction sale, outbid refund, from another player, from one of the player's
+--     own characters, other);
 --   * TakeInboxItem and AutoLootMailItem on a cash on delivery letter: the payment;
 --   * SendMail: the gold sent and the postage.
 -- An auction sale's invoice also shows the auction house's real cut.
@@ -12,14 +13,14 @@
 -- Kinds: "sale", "bought", "expired", "removed" (canceled), "refund", "player",
 -- "cod", "gm", "other".
 --
--- Saved: chars[me].mailWaiting = { copper, count, at, hidden = true when the inbox
+-- Saved: chars[me].mailAt = when this character was last at a mailbox, written as it opens
+-- and as it closes, so a look at an empty one counts too; chars[me].mailWaiting = { copper, count, at, hidden = true when the inbox
 -- didn't show every letter }, and client.ahCutPct / client.ahCutMeasured once the cut was measured.
 --
 -- API
 --   Mail.IsOpen(), Mail.IsReady() (the inbox was read this visit)
 --   Mail.Waiting(charKey | nil) -> copper, letters, read at, hidden (some letters weren't
 --       shown at that read); nil when never read
---   Mail.TotalWaiting() -> copper, letters, newest read; every character on this market
 --   Mail.Letters() -> the letters of the last read, {} away from a mailbox. Each:
 --       { index, sender, subject, money, cod, items, kind, item, count, ends, inv }. item (its
 --       plain name) and count (auction letters) may be nil, as may ends: the time() the
@@ -239,7 +240,8 @@ local function readTotals()
     saveWaiting()
 end
 
-local function isAuctionLetter(l) return l.kind == "sale" or l.kind == "expired" end
+-- One the auction house sent for an auction of yours; a purchase is not one.
+local function isAuctionLetter(l) return l.kind == "sale" or l.kind == "expired" or l.kind == "removed" end
 
 -- The letter as the last read had it: hooks run after the game's call, when its
 -- gold may already read as gone. Several can look the same (three sales of one item
@@ -309,11 +311,12 @@ local function expectGold(h, was)
     end
     if was and kind == "other" then kind, item = was.kind, was.item end
     local source, info = "mailOther", { detail = h.sender or h.subject }
+    local own = (kind == "player" or kind == "other") and Data.OwnChar(h.sender)
     if kind == "sale" then
         if inv and inv.type == "seller" then measureCut(inv) end
         source, info = "ahSale", { detail = item, itemID = itemByName(item), qty = inv and inv.count or was and was.count or 1 }
-    elseif kind == "player" then
-        source, info = "mailPlayer", { detail = h.sender, dir = "in" }
+    elseif own or kind == "player" then
+        source, info = own and "mailOwn" or "mailPlayer", { detail = h.sender, dir = "in" }
     elseif kind == "refund" then
         source, info = "ahRefund", { detail = item or h.subject, itemID = itemByName(item) }
     end
@@ -336,7 +339,8 @@ local function expectPayment(h, was)
     lastTake = { tag = tag, at = GetTime(), letter = was }
     lastBooked = "cash on delivery " .. cod
     if Ledger.Retime(tag, TAKE_TTL) then return end   -- announced already, not paid yet
-    Ledger.Expect("mailPlayer", { copper = cod, dir = "out", detail = h.sender, ttl = TAKE_TTL, tag = tag })
+    Ledger.Expect(Data.OwnChar(h.sender) and "mailOwn" or "mailPlayer",
+        { copper = cod, dir = "out", detail = h.sender, ttl = TAKE_TTL, tag = tag })
 end
 
 -- After a take, by whoever made it. UNVERIFIED (T27): that the letter can still be
@@ -383,8 +387,9 @@ if type(SendMail) == "function" then
         local tag = newTag("send")
         sending = { tag = tag }
         lastBooked = string.format("sent %d, postage %d", gold, price)
-        Ledger.Expect(gold > 0 and "mailPlayer" or "postage", {
-            copper = gold + price, fee = gold > 0 and price or nil, dir = "out", detail = str(to), tag = tag,
+        to = str(to)
+        Ledger.Expect(gold <= 0 and "postage" or Data.OwnChar(to) and "mailOwn" or "mailPlayer", {
+            copper = gold + price, fee = gold > 0 and price or nil, dir = "out", detail = to, tag = tag,
         })
     end, "mail sent")
 end
@@ -467,20 +472,13 @@ function Mail.Waiting(charKey)
     return coins(w.copper), coins(w.count), tonumber(w.at), w.hidden == true
 end
 
-function Mail.TotalWaiting()
-    local copper, count, newest = 0, 0, nil
-    for _, e in ipairs(Data.CharsOnMarket()) do
-        local c, n, at = Mail.Waiting(e.charKey)
-        if c then
-            copper, count = copper + c, count + n
-            if at and (not newest or at > newest) then newest = at end
-        end
-    end
-    return copper, count, newest
+local function saveVisit()
+    if open and Data.CanWrite() then Data.Char(true).mailAt = time() end
 end
 
 ns.On("MAIL_SHOW", function()
     open, ready = true, false
+    saveVisit()
     letters, summary, lastTake, lastTook, sending = nil, nil, nil, nil, nil
     ns.Fire("MailChanged", true)
 end, "mailbox")
@@ -504,10 +502,14 @@ end, "mail inbox")
 
 ns.On("MAIL_CLOSED", function()
     if not open then return end
+    saveVisit()
     open, ready = false, false
     letters, sending = nil, nil
     ns.Fire("MailChanged", false)
 end, "mailbox")
+
+-- The game may not say that the mailbox closed when you log out at it.
+ns.On("PLAYER_LOGOUT", saveVisit, "mailbox")
 
 ---------------------------------------------------------------------------
 -- Probe
@@ -517,9 +519,11 @@ ns.Probe.Register("mail", function(add)
     local copper, count, at = Mail.Waiting()
     add("mailbox open: %s, inbox read: %s; waiting %s in %s letters, read %s", tostring(open), tostring(ready),
         tostring(copper), tostring(count), at and date("%Y-%m-%d %H:%M", at) or "never")
+    local visit = Data.Char(false) and tonumber(Data.Char(false).mailAt)
+    add("last visit: %s", visit and date("%Y-%m-%d %H:%M", visit) or "never")
     for _, h in ipairs(Mail.Letters()) do
-        add("  %d %s: %d copper, cod %d, %d items, %s x%s", h.index, h.kind, h.money, h.cod, h.items,
-            tostring(h.item), tostring(h.count))
+        add("  %d %s: %d copper, cod %d, %d items, %s x%s%s", h.index, h.kind, h.money, h.cod, h.items,
+            tostring(h.item), tostring(h.count), Data.OwnChar(h.sender) and ", from your own character" or "")
         if h.index >= 12 then break end
     end
     add("last told the ledger: %s; subjects known: %d of 5; cut %s", tostring(lastBooked), #SUBJECTS, Mail.CutText())

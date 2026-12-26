@@ -440,34 +440,10 @@ end
 function Rules.StatusText(res)
     if res.status == "none" then return "no price seen yet" end
     if res.hold then return "holding: " .. (res.floor and "below your floor" or "the cheapest is too low") end
-    local s = plain(res.price) .. " each"
+    local s = D.Money(res.price, { pad = true }) .. " each"
     if res.status == "check" then return s .. "  \194\183  check the price" end
     if res.atFloor then return s .. "  \194\183  at your floor" end
     return s
-end
-
--- The editor's live example. sample = { name, usual, lowest, cost, vendor } or nil.
-function Rules.Example(rule, sample)
-    local r = Rules.Normalize(rule)
-    if not sample or not (sample.usual or (sample.lowest and sample.lowest > 0)) then
-        sample = { usual = 120000, lowest = 100000, cost = 95000, vendor = 20000 }
-    end
-    local res = Rules.Price(r, sample)
-    local start = sample.name and (sample.name .. ": ") or "For example, "
-    if sample.lowest and sample.lowest > 0 then
-        start = start .. "with the cheapest at " .. plain(sample.lowest)
-    else
-        start = start .. "with nobody else selling"
-    end
-    if sample.usual then start = start .. ", a usual price of " .. plain(sample.usual) end
-    if r.floor == "cost" then
-        start = start .. (sample.cost and (", a cost of " .. plain(sample.cost)) or ", no cost known")
-    elseif r.floor == "vendor" and sample.vendor and sample.vendor > 0 then
-        start = start .. ", a vendor paying " .. plain(sample.vendor)
-    end
-    if res.status == "none" then return start .. ", there is no price yet." end
-    if res.hold then return start .. ", it's held: it would be " .. plain(res.price) .. "." end
-    return start .. ", it asks " .. plain(res.price) .. "."
 end
 
 ---------------------------------------------------------------------------
@@ -676,6 +652,49 @@ function Rules.SetCategoryRule(key, id)
     return true
 end
 
+-- What a rule is used for: { [item type key or "default"] = true }.
+function Rules.TypesOf(ruleID)
+    local set = {}
+    if not liveID(ruleID) then return set end
+    if Rules.DefaultRuleID() == ruleID then set.default = true end
+    for _, c in ipairs(CATEGORIES) do
+        if Rules.CategoryRuleID(c.key) == ruleID then set[c.key] = true end
+    end
+    return set
+end
+
+-- Makes that exactly set. A type another rule had moves here; one that is no longer in
+-- the set has no rule of its own any more. One signal, and only when something changed.
+function Rules.SetTypes(ruleID, set)
+    if not Rules.CanEdit() or not liveID(ruleID) or type(set) ~= "table" then return false end
+    local rd = defaults()
+    if not rd then return false end
+    local changed = false
+    local has = Rules.DefaultRuleID() == ruleID
+    if has ~= (set.default == true) then
+        rd.default = not has and ruleID
+        changed = true
+    end
+    for _, c in ipairs(CATEGORIES) do
+        has = Rules.CategoryRuleID(c.key) == ruleID
+        if has ~= (set[c.key] == true) then
+            rd.byClass[c.key] = not has and ruleID or nil
+            changed = true
+        end
+    end
+    if changed then invalidate() end
+    return true
+end
+
+-- The name of the rule an item type (or "default") has now, or nil.
+function Rules.TypeRuleName(key)
+    local id
+    if key == "default" then id = Rules.DefaultRuleID() else id = Rules.CategoryRuleID(key) end
+    if not id then return nil end
+    local g = Rules.Groups()[Rules.GroupOfRule(id) or 0]
+    return g and g.name or Rules.Get(id).name
+end
+
 -- First group index that holds rule id.
 function Rules.GroupOfRule(id)
     if not id then return nil end
@@ -704,18 +723,6 @@ function Rules.Effective(itemID)
     local src, id, cat = Rules.FallbackFor(itemID)
     if not src then return nil, nil, nil, cat end
     return Rules.Normalize(Rules.Get(id)), src, Rules.GroupOfRule(id), cat
-end
-
--- What a rule is used for besides its own items: "everything else, armor", or nil.
-function Rules.RolesText(id)
-    if not id then return nil end
-    local parts = {}
-    if Rules.DefaultRuleID() == id then parts[#parts + 1] = "every item without another rule" end
-    for _, c in ipairs(CATEGORIES) do
-        if Rules.CategoryRuleID(c.key) == id then parts[#parts + 1] = string.lower(c.name) end
-    end
-    if #parts == 0 then return nil end
-    return table.concat(parts, ", ")
 end
 
 local function newID(rules)
@@ -812,6 +819,24 @@ function Rules.SetItemGroup(itemID, gi)
     end
     invalidate(itemID)
     return true
+end
+
+-- Gives an item one of the ready-made rules: the player's rule with the same settings,
+-- the one of that name first, else a new one. -> its group index | nil
+function Rules.UseTemplateFor(itemID, templateKey)
+    local t = Rules.GetTemplate(templateKey)
+    if not t or type(itemID) ~= "number" or not Rules.CanEdit() then return nil end
+    local found
+    for gi, g in ipairs(Rules.Groups()) do
+        local r = Rules.Get(g.ruleID)
+        if r and Rules.MatchTemplate(r) == templateKey and (not found or g.name == t.name) then
+            found = gi
+            if g.name == t.name then break end
+        end
+    end
+    found = found or Rules.CreateGroup(Rules.NextName(t.name), Rules.FromTemplate(templateKey))
+    if not found or not Rules.SetItemGroup(itemID, found) then return nil end
+    return found
 end
 
 -- The prices of items with a rule of their own are kept for good.

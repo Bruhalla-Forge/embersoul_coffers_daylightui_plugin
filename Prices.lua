@@ -199,7 +199,7 @@ function Prices.Record(itemID, minUnit, qty, at, partial)
 
     local day = Data.Day(at)
     local seenToday = t ~= nil and Data.Day(t) == day
-    if not (partial and seenToday and r.m and r.m <= minUnit) then r.m = minUnit end
+    if not (partial and seenToday and num(r.m) and r.m <= minUnit) then r.m = minUnit end
     addPoint(r, day, minUnit, qty, seenToday)
     if qty then r.q = qty elseif r.q == 0 then r.q = nil end
     r.t = at
@@ -233,14 +233,16 @@ end
 
 function Prices.GetLowest(itemID)
     local r = row(itemID)
-    if not r or not r.m then return nil end
-    return r.m, r.t
+    local low = r and num(r.m)
+    if not low then return nil end
+    return low, num(r.t)
 end
 
 function Prices.GetListed(itemID)
     local r = row(itemID)
-    if not r or not r.q then return nil end
-    return r.q, r.t
+    local qty = r and num(r.q)
+    if not qty then return nil end
+    return qty, num(r.t)
 end
 
 function Prices.GetSeen(itemID)

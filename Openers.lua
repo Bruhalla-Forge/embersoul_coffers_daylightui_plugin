@@ -3,6 +3,8 @@
 --   * a button on the minimap, dragged round its edge (saved: open.angle, degrees)
 --   * a button in the auction window's header and an icon in the bag window's icon row
 --   * a text for DaylightUI's info bar with today's gold; the player picks its slot
+--     (its tooltip and the minimap button's also have what to do now, from Todo.lua, and what
+--     is still to buy)
 --   * the "Open or close Coffers" key
 -- The first three have a switch each (open.minimap, open.auction, open.bags) that
 -- works at once. The slash commands are in Core.lua.
@@ -12,6 +14,7 @@ local ADDON, ns = ...
 if ns.idle then return end
 
 local API, D, Data, Ledger, Maths, Window = ns.API, ns.D, ns.Data, ns.Ledger, ns.Maths, ns.Window
+local Todo, Shopping, Kit = ns.Todo, ns.Shopping, ns.Kit
 local me = ns.me
 
 local COIN = "Interface\\AddOns\\EmberSoul_Coffers_Daylight\\Media\\coin.png"
@@ -44,6 +47,24 @@ end
 local function netColor(net)
     local c = net ~= 0 and API.Colors()[net > 0 and "GOOD" or "BAD"]
     if c then return c[1], c[2], c[3] end
+end
+
+-- What needs the player, one line each: put(words, words at the right | nil). Crafts and deals
+-- are left out: they are only worked out while someone looks at them.
+local TO_DO = { undercut = true, expired = true, ending = true, ended = true, mail = true, scan = true }
+local function toDo(put)
+    if not Data.MarketKey() then return end
+    for _, r in ipairs(ns.Call(Todo.List, "to do in a tooltip", TO_DO) or {}) do
+        if r.state == "ok" then put(r.brief, r.right) end
+    end
+    local items = 0
+    for _, r in ipairs(ns.Call(Shopping.GetList, "to buy in a tooltip") or {}) do
+        if r.missing > 0 then items = items + 1 end
+    end
+    if items > 0 then
+        local copper = ns.Call(Shopping.Total, "to buy in a tooltip") or 0
+        put(items .. (items == 1 and " item" or " items") .. " still to buy", copper > 0 and "about " .. Kit.Short(copper) or nil)
+    end
 end
 
 -- For a narrow slot: no copper from one gold up, no silver from a hundred.
@@ -126,6 +147,10 @@ local function buttonTip(self)
     else
         GameTooltip:AddLine(whyNone(), 1, 1, 1, true)
     end
+    local text, value = API.Colors().TEXT, API.Colors().VALUE
+    toDo(function(left, right)
+        GameTooltip:AddDoubleLine(left, right or " ", text[1], text[2], text[3], value[1], value[2], value[3])
+    end)
     GameTooltip:AddLine("Click to open or close it. Right-click for the options.", 0.7, 0.7, 0.7, true)
     if onMap() then GameTooltip:AddLine("Drag to move it around the minimap.", 0.7, 0.7, 0.7, true) end
     GameTooltip:Show()
@@ -233,6 +258,7 @@ local function textTip(tip)
     else
         tip.Text(whyNone())
     end
+    toDo(function(left, right) tip.Line(left, right or " ") end)
     tip.Hint("Click: open or close Coffers. Right-click: options.")
 end
 

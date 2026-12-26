@@ -7,30 +7,25 @@
 -- player's own or another of their characters' (the same price), unless that is under
 -- the rule's floor.
 --
--- The words: "Ready" (the rule set today's price), "Holding" (it doesn't sell the item at
--- today's price) and "Check" (there is a price, but the player should look first: the
--- floor couldn't be checked, or the market looks bought out). An unchecked floor also
--- asks for a second click on Post.
+-- The item list only warns: "Holding" (its rule doesn't sell it at today's price) and "Check
+-- price" (there is a price, but the player should look first: the floor couldn't be checked,
+-- or the market looks bought out). An unchecked floor also asks for a second click on Post.
 --
--- Under the deposit card sits the Rule picker, with one line about the item: that a
--- vendor pays more, that the market looks bought out, or how many sell a day. The line
--- stays when selling rules are off.
+-- Under the deposit card sits the rule dropdown: the player's rules, and the ready-made ones,
+-- which are added to them as they are picked. Under it stand up to two lines about the item:
+-- that you'd get less than it cost you, that a vendor pays more, that the market looks bought
+-- out, or how many sell a day. The lines stay when selling rules are off.
 
 local ADDON, ns = ...
 if ns.idle then return end
 
-local API, D, Data, Rules = ns.API, ns.D, ns.Data, ns.Rules
+local D, Rules, Kit = ns.D, ns.Rules, ns.Kit
 local SellRules = ns.Sell
 
 local floor = math.floor
 local SEP = "  \194\183  "
 
 local function rulesOn() return ns.Opt("ah.rules") ~= false end
-
-local function ink(fs, role)
-    local c = API.Colors()[role]
-    if c then fs:SetTextColor(c[1], c[2], c[3]) end
-end
 
 ---------------------------------------------------------------------------
 -- What the adapter asks. These are handed over bare: an error in decide must
@@ -121,10 +116,7 @@ local function sub(r)
         return tostring(r.have) .. SEP .. "Holding"
     end
     if d.coffers == "check" and d.unit then
-        return r.have .. " \195\151 " .. D.Money(d.unit) .. SEP .. "Check"
-    end
-    if d.coffers == "rule" and d.unit and d.fresh then
-        return r.have .. " \195\151 " .. D.Money(d.unit) .. SEP .. "Ready"
+        return r.have .. " \195\151 " .. D.Money(d.unit) .. SEP .. "Check price"
     end
     return nil
 end
@@ -154,136 +146,162 @@ end
 -- The strip under the deposit card
 ---------------------------------------------------------------------------
 
--- The one line worth saying about an item: short text, role, full sentence.
-local function noteFor(r)
-    local d = r.d
-    if type(d) ~= "table" or d.failed then return nil end
+-- What is worth saying about an item, the most important first:
+-- { { text, role, full sentence }, ... }
+local function notesFor(r)
+    local out, d = {}, r.d
+    if type(d) ~= "table" or d.failed then return out end
     local f = d.coffersRule
-    local unit = d.unit or (f and f.res and f.res.price) or nil
+    -- D.Sell.Unit: the price in the form, also one the player typed.
+    local unit = D.Sell.Unit and D.Sell.Unit() or d.unit or (f and f.res and f.res.price) or nil
+    local get = unit and Rules.AfterCut(unit)
+    local cost, how = ns.Cost.FloorCost(r.itemID)
+    if get and cost and get < cost then
+        out[#out + 1] = { "Below your cost: " .. D.Money(cost), "WARN",
+            (how == "craft" and "Its materials cost about " or "It cost you ") .. D.Money(cost) .. " each. At " .. D.Money(unit)
+                .. " each you'd get " .. D.Money(get) .. " after the auction house's cut." }
+    end
     local vendor = Rules.VendorEach(r.itemID)
-    if unit and vendor and vendor > 0 and Rules.AfterCut(unit) < vendor then
-        return "A vendor pays more: " .. D.Money(vendor), "WARN",
+    if get and vendor and vendor > 0 and get < vendor then
+        out[#out + 1] = { "A vendor pays more: " .. D.Money(vendor), "WARN",
             "A vendor pays " .. D.Money(vendor) .. " each. At " .. D.Money(unit) .. " each you'd get "
-                .. D.Money(Rules.AfterCut(unit)) .. " after the auction house's cut."
+                .. D.Money(get) .. " after the auction house's cut." }
     end
     if d.lowest and d.usual and d.usual > 0 and d.lowest > d.usual * Rules.CHECK_OVER then
         local over = floor((d.lowest / d.usual - 1) * 100 + 0.5)
-        return "Looks bought out: " .. over .. "% over usual", "WARN",
+        out[#out + 1] = { "Looks bought out: " .. over .. "% over usual", "WARN",
             "The cheapest is " .. D.Money(d.lowest) .. ", " .. over .. "% above the usual " .. D.Money(d.usual)
-                .. ". Someone may have bought out the market, so check the price."
+                .. ". Someone may have bought out the market, so check the price." }
     end
-    local perDay = type(ns.Prices.GetPerDay) == "function" and ns.Prices.GetPerDay(r.itemID) or nil
+    local perDay = ns.Prices.GetPerDay(r.itemID)
     if type(perDay) == "number" and not ns.IsSecret(perDay) then
-        local words = "Hardly any sell"
-        if perDay >= 0.5 then words = "About " .. floor(perDay + 0.5) .. " sold a day" end
-        return words, "LABEL",
-            "An estimate, from how many listings came and went on the days you've seen its price."
+        out[#out + 1] = { perDay >= 0.5 and "About " .. floor(perDay + 0.5) .. " sold a day" or "Hardly any sell", "LABEL",
+            "An estimate, from how many listings came and went on the days you've seen its price." }
     end
-    return nil
+    return out
 end
 
--- "Use the Armor rule (Potions)", "No rule: DaylightUI's price".
+-- What an item uses without a rule of its own: "The rule for armor (Potions)",
+-- "No rule: DaylightUI's price".
+local NO_RULE = "No rule: DaylightUI's price"
 local function fallbackLabel(itemID)
     local src, id, cat = Rules.FallbackFor(itemID)
     local name = ruleName(Rules.GroupOfRule(id))
-    local tail = name and (" (" .. name .. ")") or ""
+    local tail = name and " (" .. name .. ")" or ""
     if src == "category" then return "The rule for " .. string.lower(Rules.CategoryName(cat)) .. tail end
-    if src == "default" then return "The default rule" .. tail end
-    return "No rule: DaylightUI's price"
+    if src == "default" then return "The rule for everything else" .. tail end
+    return NO_RULE
 end
 
-local function pickRule(itemID, key)
-    local Tab = ns.RulesTab
-    if key == "new" then
-        if Tab.New then Tab.New(itemID) end
-        return
+-- "Materials (trade goods)"
+local function ruleLabel(g)
+    local names = {}
+    local types = Rules.TypesOf(g.ruleID)
+    for _, c in ipairs(Rules.CATEGORIES) do
+        if types[c.key] then names[#names + 1] = string.lower(c.name) end
     end
-    if key == "edit" then
-        local _, _, gi = Rules.Effective(itemID)
-        local g = gi and Rules.Groups()[gi]
-        if g and Tab.Open then Tab.Open(g.ruleID) end
-        return
-    end
-    local gi
-    if key ~= "auto" then
-        gi = Rules.GroupOfRule(key)
-        if not gi then return end
-    end
-    if not Rules.SetItemGroup(itemID, gi) then ns.Print("rules can't be changed right now.") end
+    if types.default then names[#names + 1] = "everything else" end
+    if #names == 0 then return g.name end
+    return g.name .. " (" .. (#names == 1 and names[1] or #names .. " types") .. ")"
 end
 
-local function openPicker(b)
+local AUTO, EDIT, NEW, READY = "auto", "edit", "new", "ready:"
+
+local function choices()
     local r = D.Sell.Picked()
-    if not r or not r.itemID then return end
-    local keys, words = { "auto" }, { auto = fallbackLabel(r.itemID) }
+    if not r or not r.itemID then return {} end
+    local out, seen, made = { { key = AUTO, text = fallbackLabel(r.itemID) } }, {}, {}
     for _, g in ipairs(Rules.Groups()) do
-        if g.ruleID and not words[g.ruleID] then
-            keys[#keys + 1] = g.ruleID
-            words[g.ruleID] = g.name
+        local rule = Rules.Get(g.ruleID)
+        if rule and not seen[g.ruleID] then
+            if next(seen) == nil then out[#out + 1] = { key = "yours", text = "Your rules", title = true } end
+            seen[g.ruleID] = true
+            made[Rules.MatchTemplate(rule) or ""] = true
+            out[#out + 1] = { key = g.ruleID, text = ruleLabel(g) }
+        end
+    end
+    -- A ready-made rule you have already is up there, under the name you gave it.
+    local first = true
+    for _, t in ipairs(Rules.TEMPLATES) do
+        if not made[t.key] then
+            if first then out[#out + 1] = { key = "made", text = "Ready-made", title = true } end
+            first = false
+            out[#out + 1] = { key = READY .. t.key, text = t.name }
         end
     end
     if ns.RulesTab.Ready and ns.RulesTab.Ready() then
-        if Rules.Effective(r.itemID) then
-            keys[#keys + 1], words.edit = "edit", "Edit this rule..."
-        end
-        keys[#keys + 1], words.new = "new", "New rule for it..."
+        if Rules.Effective(r.itemID) then out[#out + 1] = { key = EDIT, text = "Edit this rule..." } end
+        out[#out + 1] = { key = NEW, text = "New rule for it..." }
     end
-    local own = Rules.Groups()[Rules.GroupIndexOf(r.itemID) or 0]
-    local itemID = r.itemID
-    API.Menu(b, keys, words, own and own.ruleID or "auto",
-        ns.Guard(function(key) pickRule(itemID, key) end, "rule picker pick"), 200)
+    return out
 end
 
+local function current()
+    local r = D.Sell.Picked()
+    local g = r and Rules.Groups()[Rules.GroupIndexOf(r.itemID) or 0]
+    return g and g.ruleID or AUTO
+end
+
+local function label()
+    local r = D.Sell.Picked()
+    if not r or not r.itemID then return "" end
+    local rule, src, gi, cat = Rules.Effective(r.itemID)
+    if not rule then return NO_RULE end
+    local words = "Rule: " .. (ruleName(gi) or rule.name)
+    if src == "category" then return words .. " (" .. string.lower(Rules.CategoryName(cat)) .. ")" end
+    return src == "default" and words .. " (everything else)" or words
+end
+
+local function pickRule(key)
+    local r, Tab = D.Sell.Picked(), ns.RulesTab
+    if not r or not r.itemID then return end
+    local itemID = r.itemID
+    if key == NEW then return Tab.New(itemID) end
+    if key == EDIT then
+        local _, _, gi = Rules.Effective(itemID)
+        local g = gi and Rules.Groups()[gi]
+        return g and Tab.Open(g.ruleID)
+    end
+    local ok
+    local ready = string.match(key, "^" .. READY .. "(.+)$")
+    if ready then
+        ok = Rules.UseTemplateFor(itemID, ready) ~= nil
+    else
+        ok = Rules.SetItemGroup(itemID, key ~= AUTO and Rules.GroupOfRule(key) or nil)
+    end
+    if not ok then ns.Print("rules can't be changed right now.") end
+end
+
+local STRIP_W, LINES = 220, 2
+
 local function buildSlot(frame)
-    local label = API.Text(frame, "small", "LEFT")
-    label:SetPoint("TOPLEFT", frame, "TOPLEFT", 2, -5)
-    label:SetText("Rule")
-    local b = API.Button(frame, "", 22)
-    b:SetPoint("TOPLEFT", frame, "TOPLEFT", 36, 0)
-    b:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
-    b.text:SetWidth(166)
-    b.text:SetWordWrap(false)
-    b:SetScript("OnClick", ns.Guard(openPicker, "rule picker"))
-    local note = API.Text(frame, "small", "LEFT")
-    note:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 2, 0)
-    note:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
-    note:SetWordWrap(false)
-    frame:EnableMouse(true)
-    frame:SetScript("OnEnter", ns.Guard(function(self)
-        if not self.coffersTip then return end
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        local c = API.Colors()
-        GameTooltip:SetText(self.coffersNote:GetText(), c.TITLE[1], c.TITLE[2], c.TITLE[3], 1, true)
-        GameTooltip:AddLine(D.TipLine(self.coffersTip), c.TEXT[1], c.TEXT[2], c.TEXT[3], true)
-        GameTooltip:Show()
-    end, "rule strip tip"))
-    frame:SetScript("OnLeave", ns.Guard(function(self)
-        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
-    end, "rule strip tip"))
-    frame.coffersLabel, frame.coffersPick, frame.coffersNote = label, b, note
+    local b = Kit.Pick(frame, { w = STRIP_W, menuW = STRIP_W, rows = 18, where = "rule dropdown",
+        items = choices, current = current, label = label, onPick = pickRule })
+    b:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+    frame.coffersPick, frame.coffersNotes = b, {}
+    for i = 1, LINES do frame.coffersNotes[i] = Kit.Hover(frame) end
 end
 
 local function fillSlot(frame, r)
     local show = type(r) == "table" and r.itemID ~= nil
-    frame.coffersLabel:SetShown(show and rulesOn())
-    frame.coffersPick:SetShown(show and rulesOn())
-    frame.coffersNote:SetShown(show)
-    frame.coffersTip = nil
-    if not show then return end
-    local note, role, tip = noteFor(r)
-    frame.coffersNote:SetText(note or "")
-    ink(frame.coffersNote, role or "LABEL")
-    frame.coffersTip = tip
-    if not rulesOn() then return end
-    ink(frame.coffersLabel, "LABEL")
-    local rule, src, gi, cat = Rules.Effective(r.itemID)
-    local text = "None"
-    if rule then
-        text = ruleName(gi) or rule.name
-        if src == "default" then text = text .. " (default)" end
-        if src == "category" then text = text .. " (" .. string.lower(Rules.CategoryName(cat)) .. ")" end
+    local pick = frame.coffersPick
+    pick:SetShown(show and rulesOn())
+    if pick:IsShown() then pick.Paint() end
+    local notes = show and notesFor(r) or {}
+    local y = pick:IsShown() and Kit.H + 4 or 0
+    for i, line in ipairs(frame.coffersNotes) do
+        local n = notes[i]
+        line:SetShown(n ~= nil)
+        if n then
+            line.Put(n[1], n[2])
+            line.tip = n[3]
+            local _, high = line.text:GetFont()
+            line:SetHeight(floor(high or 12) + 4)
+            line:ClearAllPoints()
+            line:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -y)
+            y = y + line:GetHeight()
+        end
     end
-    frame.coffersPick.text:SetText(text)
 end
 
 D.Sell.Slot(buildSlot, fillSlot)

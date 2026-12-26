@@ -8,7 +8,8 @@
 -- GetMoney() with the last value seen. The difference goes to the first source
 -- that explains it:
 --   1. an Expect: a hook on the call that moves the gold said what is coming
---      (letters taken and sent, cash on delivery, repairs, canceled auctions);
+--      (letters taken and sent, cash on delivery, repairs, canceled auctions). Letters
+--      between the player's own characters have a source of their own, "mailOwn";
 --   2. merchant open: a drop in the repair cost of the same size is Repairs,
 --      other spending is Vendor buys, income is Vendor sales;
 --   3. flight map open: spending is Travel;
@@ -45,8 +46,14 @@
 --   Ledger.FirstDay(charKey) -> the first day the ledger knows of | nil
 --   Ledger.Span(range) -> from | nil (no limit), to
 -- Totals:
+-- Gold between the player's own characters ("mailOwn") is neither earned nor spent by the
+-- account: read for more than one character, all of these and ItemTotals and AllItems leave
+-- it out unless the filter asks for it. For one character it counts like any source, so for
+-- each row of PerChar too: their sum can be more than Totals(nil, ...) of the same range.
 --   Ledger.Totals(charKey, range, filter) -> { inn, out, net, bySource = { [key] = { inn, out } },
---       byZone = { [zone] = { inn, out } } }     "": what was recorded without a zone
+--       byZone = { [zone] = { inn, out } }, notSeen = signed, own = signed }     "": what was
+--       recorded without a zone. notSeen and own: how much of net is gold that changed unseen,
+--       and gold between the player's own characters
 --   Ledger.DayPoints(charKey, range, filter) -> { { x = day, inn, out, net }, ... }
 --   Ledger.Series(charKey, range) -> { { x = day, gold | nil }, ... }
 --   Ledger.Periods(charKey, range, filter, "day" | "week" | "month") -> { { from, to, inn, out, net,
@@ -62,7 +69,8 @@
 --       { t, source, copper, detail, itemID, qty, zone, note, was = source before a move,
 --         charKey, ref = the saved entry | nil, archived = true | nil }
 --       test(x) -> bool: x is used again for the next entry. seen counts what passed all but test.
---   Ledger.CopyText(charKey, range, filter, entries | nil) -> text; entries: just these
+--   Ledger.CopyText(charKey, range, filter, entries | nil) -> text to paste into a spreadsheet:
+--       a line of headings and a line for each entry, with tabs between. entries: just these
 --   Ledger.CanMove(source, copper) -> bool
 --   Ledger.Edit(charKey, ref, { source, note }) -> true | false, why
 -- Followed items (the whole account):
@@ -72,6 +80,11 @@
 --       busy = true while past entries are still being counted, short = true when some
 --       archived entries couldn't be read for them; the next login tries those again }
 --       Totals of items don't know zones: a zone filter counts every zone, with anyZone = true.
+-- Every item:
+--   Ledger.AllItems(charKey, range, filter) -> { { itemID, bought, sold, earned, spent, net }, ... },
+--       { earned, spent, net, waiting, bad }     highest net first, from the kept and loaded
+--       entries that name an item. The second table has the sum of all rows, how many
+--       archived entries of the range aren't loaded, and how many can't be read.
 -- The archive:
 --   Ledger.Tidy(why)     archives what is over the limit, takes back what fits under it
 --   Ledger.ArchiveInfo(charKey, range) -> { kept, archived, loaded, waiting, oldest | nil, bad, works,
@@ -120,6 +133,7 @@ Ledger.SOURCES = {
     { key = "loot", label = "Loot", dir = "in" },
     { key = "quest", label = "Quests", dir = "in" },
     { key = "mailPlayer", label = "Mail with players", dir = "both" },
+    { key = "mailOwn", label = "Between your characters", dir = "both" },
     { key = "mailOther", label = "Other mail", dir = "in" },
     { key = "ahRefund", label = "Outbid refunds", dir = "in" },
     { key = "trade", label = "Trades", dir = "both" },
@@ -364,8 +378,9 @@ local function settleSession()
     sessionWant, sessionReady = "keep", true
 end
 
+-- Gold that changed while Coffers was off, or went between your own characters, isn't made or lost now.
 local function addToSession(source, signed)
-    if not sessionReady or source == "notSeen" then return end
+    if not sessionReady or source == "notSeen" or source == "mailOwn" then return end
     local s = Data.Char(true).session
     if type(s) ~= "table" then return end
     local field = signed > 0 and "inn" or "out"
@@ -995,8 +1010,16 @@ local function sieve(filter, source, inn, out)
     return 0, 0
 end
 
+-- The source that doesn't count: gold that went from one of the characters read to another.
+-- nil when it does, for one character or when the filter asks for it.
+local function sourceLeftOut(charKey, filter)
+    if type(charKey) == "string" or filter == "mailOwn" then return nil end
+    return "mailOwn"
+end
+
 -- fn(day, zone, source, inn, out) for each amount recorded with a zone that passes.
-local function eachZone(l, from, to, filter, fn)
+-- without: a source to leave out, or nil.
+local function eachZone(l, from, to, filter, without, fn)
     if type(l.zones) ~= "table" then return end
     local today, only = Data.Day(), zoneOf(filter)
     for saved, zones in pairs(l.zones) do
@@ -1008,7 +1031,7 @@ local function eachZone(l, from, to, filter, fn)
                         local source, isOut = fromWay(w)
                         copper = tonumber(copper) or 0
                         local inn, out = sieve(filter, source, isOut and 0 or copper, isOut and copper or 0)
-                        if inn ~= 0 or out ~= 0 then fn(day, zone, source, inn, out) end
+                        if source ~= without and (inn ~= 0 or out ~= 0) then fn(day, zone, source, inn, out) end
                     end
                 end
             end
@@ -1017,10 +1040,10 @@ local function eachZone(l, from, to, filter, fn)
 end
 
 -- fn(day, source, inn, out) for each amount of the days from..to that passes.
-local function eachAmount(l, from, to, filter, fn)
+local function eachAmount(l, from, to, filter, without, fn)
     local zone = zoneOf(filter)
     if zone and zone ~= "" then
-        return eachZone(l, from, to, filter, function(day, _, source, inn, out) fn(day, source, inn, out) end)
+        return eachZone(l, from, to, filter, without, function(day, _, source, inn, out) fn(day, source, inn, out) end)
     end
     if type(l.days) ~= "table" then return end
     local today = Data.Day()
@@ -1038,7 +1061,7 @@ local function eachAmount(l, from, to, filter, fn)
                 end
             end
             for source, s in pairs(d) do
-                if type(s) == "table" then
+                if type(s) == "table" and source ~= without then
                     local inn, out = tonumber(s.inn) or 0, tonumber(s.out) or 0
                     if zoned then
                         inn = math.max(0, inn - (zoned[wayOf(source, 1)] or 0))
@@ -1062,19 +1085,22 @@ local function tallyUp(t, key, inn, out)
     b.inn, b.out = b.inn + inn, b.out + out
 end
 
+local function netOf(b) return b and b.inn - b.out or 0 end
+
 function Ledger.Totals(charKey, range, filter)
     local from, to = Ledger.Span(range)
+    local without = sourceLeftOut(charKey, filter)
     local res = { inn = 0, out = 0, net = 0, bySource = {}, byZone = {} }
     local zoneInn, zoneOut = 0, 0
     for _, e in ipairs(charList(charKey)) do
         local l = ledgerOf(e.c, false)
         if l then
-            eachAmount(l, from, to, filter, function(_, source, inn, out)
+            eachAmount(l, from, to, filter, without, function(_, source, inn, out)
                 tallyUp(res.bySource, source, inn, out)
                 res.inn, res.out = res.inn + inn, res.out + out
             end)
             if zoneOf(filter) ~= "" then
-                eachZone(l, from, to, filter, function(_, zone, _, inn, out)
+                eachZone(l, from, to, filter, without, function(_, zone, _, inn, out)
                     tallyUp(res.byZone, zone, inn, out)
                     zoneInn, zoneOut = zoneInn + inn, zoneOut + out
                 end)
@@ -1084,6 +1110,7 @@ function Ledger.Totals(charKey, range, filter)
     local inn, out = math.max(0, res.inn - zoneInn), math.max(0, res.out - zoneOut)
     if inn ~= 0 or out ~= 0 then res.byZone[""] = { inn = inn, out = out } end
     res.net = res.inn - res.out
+    res.notSeen, res.own = netOf(res.bySource.notSeen), netOf(res.bySource.mailOwn)
     return res
 end
 
@@ -1123,11 +1150,11 @@ end
 function Ledger.DayPoints(charKey, range, filter)
     local list = charList(charKey)
     local from, to = pointDays(list, range)
-    local map = {}
+    local map, without = {}, sourceLeftOut(charKey, filter)
     for _, e in ipairs(list) do
         local l = ledgerOf(e.c, false)
         if l then
-            eachAmount(l, from, to, filter, function(day, _, inn, out) tallyUp(map, day, inn, out) end)
+            eachAmount(l, from, to, filter, without, function(day, _, inn, out) tallyUp(map, day, inn, out) end)
         end
     end
     local out = {}
@@ -1210,10 +1237,11 @@ function Ledger.Periods(charKey, range, filter, unit)
     local from, to = Ledger.Span(range)
     local first = from or earliestDay(list)
     local byStart, starts, startOf, endOf = {}, {}, {}, {}
+    local without = sourceLeftOut(charKey, filter)
     for _, e in ipairs(list) do
         local l = ledgerOf(e.c, false)
         if l then
-            eachAmount(l, from, to, filter, function(day, source, inn, out)
+            eachAmount(l, from, to, filter, without, function(day, source, inn, out)
                 if not startOf[day] then startOf[day], endOf[day] = periodOf(day, unit) end
                 local start = startOf[day]
                 local p = byStart[start]
@@ -1263,7 +1291,7 @@ function Ledger.PerChar(range, filter)
             inn = 0, out = 0, lastSeen = e.c and num(e.c.lastSeen) or nil }
         local l = ledgerOf(e.c, false)
         if l then
-            eachAmount(l, from, to, filter, function(_, _, inn, spent)
+            eachAmount(l, from, to, filter, nil, function(_, _, inn, spent)
                 row.inn, row.out = row.inn + inn, row.out + spent
             end)
         end
@@ -1443,42 +1471,46 @@ function Ledger.Balance(charKey)
     return { ok = diff == 0, expected = expected, actual = actual, diff = diff }
 end
 
-local function rangeWords(range)
-    local from, to = Ledger.Span(range)
-    if type(range) ~= "table" then
-        return from and string.format("last %d days", to - from + 1) or "all time"
+-- A name for each character: with the realm where two have the same one.
+local function charNames(charKey)
+    local names, count = {}, {}
+    for _, e in ipairs(charList(charKey)) do
+        local name = charName(e.key, e.c)
+        names[e.key], count[name] = name, (count[name] or 0) + 1
     end
-    local last = date("!%Y-%m-%d", to * 86400)
-    if not from then return "up to " .. last end
-    local first = date("!%Y-%m-%d", from * 86400)
-    return first == last and first or first .. " to " .. last
+    for key, name in pairs(names) do
+        if count[name] > 1 then names[key] = key end
+    end
+    return names
 end
 
+-- One cell of the copied text. A space goes before what a spreadsheet would take for a
+-- formula, or for the start of a quoted text.
+local function cell(text)
+    text = tostring(text or ""):gsub("%c+", " ")
+    return text:find("^[=+@\"%-]") and " " .. text or text
+end
+
+-- Copper as a plain number of gold: -15200 is "-1.52".
+local function goldNumber(copper)
+    local n = math.floor(math.abs(copper) + 0.5)
+    local text = string.format("%d.%04d", math.floor(n / 10000), n % 10000):gsub("%.?0+$", "", 1)
+    return (copper < 0 and n > 0 and "-" or "") .. text
+end
+
+local COPY_HEAD = { "Date", "Time", "Character", "Source", "Item or detail", "Quantity", "Zone", "Note", "Gold" }
+
 function Ledger.CopyText(charKey, range, filter, entries)
-    local names = {}
-    for _, e in ipairs(charList(charKey)) do names[e.key] = charName(e.key, e.c) end
-    local lines = {}
-    lines[1] = string.format("EmberSoul Coffers ledger: %s, %s", charKey and names[charKey] or "all characters",
-        rangeWords(range))
-    local inn, out = 0, 0
+    local names, items, lines = charNames(charKey), {}, { table.concat(COPY_HEAD, "\t") }
     for _, x in ipairs(entries or Ledger.Entries(charKey, range, filter)) do
-        local parts = { date("%Y-%m-%d %H:%M", x.t), names[x.charKey] or charName(x.charKey),
-            Ledger.SourceLabel(x.source), plainMoney(x.copper, true) }
-        local what = x.itemID and str(C_Item.GetItemNameByID(x.itemID)) or str(x.detail)
-        if what and x.qty and x.qty > 1 then what = what .. " x" .. x.qty end
-        if what then parts[#parts + 1] = what end
-        if x.zone then parts[#parts + 1] = "(" .. x.zone .. ")" end
-        if x.note then parts[#parts + 1] = "- " .. x.note end
-        lines[#lines + 1] = table.concat(parts, "  ")
-        if x.copper > 0 then inn = inn + x.copper else out = out - x.copper end
+        local id = x.itemID
+        if id and items[id] == nil then items[id] = str(C_Item.GetItemNameByID(id)) or false end
+        lines[#lines + 1] = table.concat({
+            date("%Y-%m-%d\t%H:%M", x.t), cell(names[x.charKey] or charName(x.charKey)), cell(Ledger.SourceLabel(x.source)),
+            cell(id and items[id] or str(x.detail) or id and "Item " .. id), x.qty or id and 1 or "",
+            cell(x.zone), cell(x.note), goldNumber(x.copper),
+        }, "\t")
     end
-    if not entries then
-        -- The day totals: they also count what is no longer listed.
-        local tot = Ledger.Totals(charKey, range, filter)
-        inn, out = tot.inn, tot.out
-    end
-    lines[#lines + 1] = string.format("%s: earned %s, spent %s, net %s", entries and "These entries" or "Total",
-        plainMoney(inn), plainMoney(out), plainMoney(inn - out, true))
     return table.concat(lines, "\n")
 end
 
@@ -2117,6 +2149,7 @@ function Ledger.ItemTotals(itemID, charKey, range, filter)
     local list = charList(charKey)
     local res = { bought = 0, sold = 0, earned = 0, spent = 0, net = 0 }
     if zoneOf(filter) then res.anyZone = true end
+    local without = sourceLeftOut(charKey, filter)
     for _, e in ipairs(list) do
         local l = ledgerOf(e.c, false)
         for _, part in ipairs(partsOfArchive(l)) do
@@ -2131,7 +2164,10 @@ function Ledger.ItemTotals(itemID, charKey, range, filter)
                     if type(r) == "table" then
                         local source, isOut = fromWay(w)
                         local copper, qty = tonumber(r.c) or 0, tonumber(r.q) or 0
-                        local inn, out = sieve(filter, source, isOut and 0 or copper, isOut and copper or 0)
+                        local inn, out = 0, 0
+                        if source ~= without then
+                            inn, out = sieve(filter, source, isOut and 0 or copper, isOut and copper or 0)
+                        end
                         res.earned, res.spent = res.earned + inn, res.spent + out
                         if inn > 0 and source == "ahSale" then res.sold = res.sold + qty end
                         if out > 0 and source == "ahBuy" then res.bought = res.bought + qty end
@@ -2143,6 +2179,52 @@ function Ledger.ItemTotals(itemID, charKey, range, filter)
     res.net = res.earned - res.spent
     if Ledger.IsFollowed(itemID) and isUncounted(itemID, list) then res.busy = true end
     return res
+end
+
+function Ledger.AllItems(charKey, range, filter)
+    local inRange, without = timeCheck(range), sourceLeftOut(charKey, filter)
+    local rows, byItem = {}, {}
+    local info = { earned = 0, spent = 0, net = 0 }
+    if filter == "all" then filter = nil end
+    local function count(entries)
+        for _, e in ipairs(entries) do
+            local id = type(e) == "table" and e.i
+            local copper = id and tonumber(e.c) or 0
+            if copper ~= 0 and e.s ~= without and (not filter or matches(e, filter)) and inRange(tonumber(e.t) or 0) then
+                local r = byItem[id]
+                if not r then
+                    r = { itemID = id, bought = 0, sold = 0, earned = 0, spent = 0 }
+                    byItem[id] = r
+                    rows[#rows + 1] = r
+                end
+                if copper > 0 then
+                    r.earned = r.earned + copper
+                    if e.s == "ahSale" then r.sold = r.sold + qtyOf(e) end
+                else
+                    r.spent = r.spent - copper
+                    if e.s == "ahBuy" then r.bought = r.bought + qtyOf(e) end
+                end
+            end
+        end
+    end
+    for _, x in ipairs(charList(charKey)) do
+        local l = ledgerOf(x.c, false)
+        for _, part in ipairs(partsOfArchive(l)) do count(loaded[part] or {}) end
+        if l and type(l.list) == "table" then count(l.list) end
+    end
+    for _, r in ipairs(rows) do
+        r.net = r.earned - r.spent
+        info.earned, info.spent = info.earned + r.earned, info.spent + r.spent
+    end
+    info.net = info.earned - info.spent
+    table.sort(rows, function(a, b)
+        if a.net ~= b.net then return a.net > b.net end
+        if a.earned ~= b.earned then return a.earned > b.earned end
+        return a.itemID < b.itemID
+    end)
+    local archive = Ledger.ArchiveInfo(charKey, range)
+    info.waiting, info.bad = archive.waiting, archive.bad
+    return rows, info
 end
 
 -- After login, when nothing else is busy: counting that was cut short, and archived

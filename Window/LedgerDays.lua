@@ -3,33 +3,63 @@
 -- A line for each day, week or month with gold in or out: earned, spent, net and the
 -- biggest source. A click opens its entries in the List. The last line is the total.
 --
--- Also what this view shares with the Characters view:
+-- Also what this view shares with the Items and Characters views:
+--   Kit.LedgerTable(host, opts) -> t   a D.Table whose columns end at the page's edge, right
+--       under the dropdowns. Its rows reach a little further, which is room for a coin that is
+--       drawn wider than the game says, and for the scroll bar. It ends Kit.TOTAL_H above the
+--       host's bottom.
+--   Kit.LedgerCols(t, host) -> cols    lays its headings out: where the columns are
 --   Kit.GoldCols(cols, most, least, room) -> money(copper, opts)
 --       Makes the columns of a D.Table wide enough, before SetRows. most = { [id] = largest
---       amount in that column }, least = { [id] = px } for the others, room = the px for
---       all of them. money writes whole amounts while those fit, else short ones.
+--       amount in that column }, least = { [id] = px } for the others, room = the px for all
+--       of them. A column's `wish` is the width it gets while there is room. money writes
+--       whole amounts while those fit, else short ones.
 --   Kit.Gold(fs, copper | nil, money, role)   an amount in a role's color; none is a dash
+--   Kit.Net(fs, copper | nil, money)          the same with its sign, green or red
 --   Kit.TotalLine(host, make) -> b      the line under a table that ends Kit.TOTAL_H above
 --       the host's bottom. make(b) creates its texts, the same as for a row of the table.
+--       b.SetOn(shown) also shows or hides the thin line above it.
+--   Kit.EmptyNote(t) -> fs              the words in the middle of an empty table
 
 local ADDON, ns = ...
 if ns.idle then return end
 
-local API, D, Data, Ledger, LP = ns.API, ns.D, ns.Data, ns.Ledger, ns.LedgerPage
+local API, D, Ledger, LP = ns.API, ns.D, ns.Ledger, ns.LedgerPage
 local Kit, Units = LP.Kit, LP.Units
 local ink, newText = Kit.Ink, Kit.Text
 
 local EDGE = LP.EDGE
-local TOP = 32                 -- the table begins here, under the chips
+local TOP = 2                  -- the headings begin here
 local ROW_H = 28
 local COL_GAP, ARROW = 8, 14   -- between two columns; room for the arrow beside a heading
-Kit.TOTAL_H = ROW_H + 6
+local UNDER = 6                -- between the total and the bottom line
+Kit.TOTAL_H = ROW_H + 6 + UNDER
 
 ---------------------------------------------------------------------------
--- Shared with the Characters view
+-- Shared with the Items and Characters views
 ---------------------------------------------------------------------------
 
-local function whole(copper, opts) return D.Money(copper, { sign = opts and opts.sign, pad = true, color = false }) end
+function Kit.LedgerTable(host, opts)
+    opts.top, opts.bottom, opts.right = TOP, Kit.TOTAL_H, -D.EDGE_ROOM
+    local t = D.Table(host, opts)
+    t.head:SetPoint("TOPRIGHT", host, "TOPRIGHT", -EDGE, -TOP)      -- its thin line ends at the edge
+    if t.bar then
+        t.bar:ClearAllPoints()
+        t.bar:SetPoint("TOPRIGHT", t.view, "TOPRIGHT", -2, 0)
+        t.bar:SetPoint("BOTTOMRIGHT", t.view, "BOTTOMRIGHT", -2, 0)
+    end
+    return t
+end
+
+local function room(host) return Kit.Size(host) - 2 * EDGE end
+
+function Kit.LedgerCols(t, host) return t.head:Layout(room(host) + D.EDGE_ROOM) end
+
+-- "99 00 67" keeps its silver, so the coins of a column stay below each other.
+local function whole(copper, opts)
+    local rest = math.abs(copper) % 10000
+    return D.Money(copper, { sign = opts and opts.sign, pad = true, color = false, all = rest > 0 and rest < 100 and math.abs(copper) > rest })
+end
 local function short(copper, opts) return Kit.Short(copper, opts and opts.sign) end
 
 -- No amount up to this one is wider: only eights, also with fewer digits, because a
@@ -44,14 +74,14 @@ local function goldWide(copper, money)
 end
 
 function Kit.GoldCols(cols, most, least, room)
-    local wide
-    for _, money in ipairs({ whole, short }) do
-        local all = COL_GAP * (#cols - 1)
-        wide = {}
+    for _, try in ipairs({ { whole, true }, { whole }, { short } }) do
+        local money, wishes = try[1], try[2]
+        local wide, all = {}, COL_GAP * (#cols - 1)
         for _, col in ipairs(cols) do
-            local w = math.max(col.width or 0, least[col.id] or 0)
+            local w = least[col.id] or 0
             if most[col.id] then w = math.max(w, goldWide(most[col.id], money)) end
-            if col.text ~= "" then w = math.max(w, Kit.Wide(col.text) + ARROW) end
+            if col.text ~= "" then w = math.max(w, Kit.Wide(col.text) + (col.sort and ARROW or 0)) end
+            if wishes then w = math.max(w, col.wish or 0) end
             wide[col.id] = w
             all = all + w
         end
@@ -71,17 +101,33 @@ function Kit.Gold(fs, copper, money, role)
     ink(fs, copper and role or "OFF")
 end
 
+function Kit.Net(fs, copper, money)
+    fs:SetText(copper and money(copper, { sign = true }) or "-")
+    ink(fs, not copper and "OFF" or copper > 0 and "GOOD" or copper < 0 and "BAD" or "LABEL")
+end
+
 function Kit.TotalLine(host, make)
     local b = CreateFrame("Frame", nil, host)
     b:SetHeight(ROW_H)
-    b:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", EDGE, 0)
-    b:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -EDGE, 0)
+    b:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", EDGE, UNDER)
+    b:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -EDGE, UNDER)
     local rule = API.Rule(host)
     rule:SetPoint("BOTTOMLEFT", b, "TOPLEFT", 0, 1)
     rule:SetPoint("BOTTOMRIGHT", b, "TOPRIGHT", 0, 1)
-    b.rule = rule
+    function b.SetOn(shown)
+        b:SetShown(shown)
+        rule:SetShown(shown)
+    end
     make(b)
     return b
+end
+
+function Kit.EmptyNote(t)
+    local fs = API.Text(t.view, "body", "CENTER")
+    fs:SetPoint("LEFT", t.view, "LEFT", 60, 0)
+    fs:SetPoint("RIGHT", t.view, "RIGHT", -60 - D.EDGE_ROOM, 0)
+    fs:SetWordWrap(true)
+    return fs
 end
 
 ---------------------------------------------------------------------------
@@ -89,25 +135,19 @@ end
 ---------------------------------------------------------------------------
 
 local COLS = {
-    { id = "when", text = "When", fill = true, sort = true, highFirst = true },
-    { id = "inn", text = "Earned", width = 90, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "out", text = "Spent", width = 90, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "net", text = "Net", width = 90, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "gap", text = "", width = 20 },
-    { id = "top", text = "Biggest source", fill = true, sort = true },
-    { id = "amount", text = "Its amount", width = 90, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "when", text = "When", fill = true, wish = 170, sort = true, highFirst = true },
+    { id = "inn", text = "Earned", width = 1, wish = 128, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "out", text = "Spent", width = 1, wish = 128, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "net", text = "Net", width = 1, wish = 128, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "gap", text = "", width = 12, wish = 64 },
+    { id = "top", text = "Biggest source", fill = true, wish = 134, sort = true },
+    { id = "amount", text = "Its amount", width = 1, wish = 128, justify = "RIGHT", sort = true, highFirst = true },
 }
 local CELLS = { "when", "inn", "out", "net", "top", "amount" }
-local ONE = { day = "day", week = "week", month = "month" }
 
 local V = {}
 local sortID, desc = "when", true
 local money = whole
-
-local function whenText(p)
-    if Units.Get() ~= "day" or p.from == Data.Day() then return Units.Text(p.from, p.to) end
-    return date("!%a ", p.from * 86400) .. Units.Text(p.from, p.to)
-end
 
 local SORT = {
     when = function(p) return p.from end,
@@ -138,23 +178,22 @@ end
 
 local function some(copper) return copper ~= 0 and copper or nil end
 
-local function fillLine(b, p, cols)
+local function fillLine(b, p, cols, role)
     Kit.Lay(b, cols, CELLS)
     b.when:SetText(p.label)
     ink(b.when, "VALUE")
-    Kit.Gold(b.inn, some(p.inn), money, "GOOD")
-    Kit.Gold(b.out, some(p.out), money, "BAD")
-    b.net:SetText(money(p.net, { sign = true }))
-    ink(b.net, p.net > 0 and "GOOD" or p.net < 0 and "BAD" or "LABEL")
+    Kit.Gold(b.inn, some(p.inn), money, "VALUE")
+    Kit.Gold(b.out, some(p.out), money, "VALUE")
+    Kit.Net(b.net, p.net, money)
     b.top:SetText(p.top and Kit.Source(p.top) or "-")
-    ink(b.top, p.top and "TEXT" or "OFF")
+    ink(b.top, p.top and (role or "LABEL") or "OFF")
     b.amount:SetText(p.top and money(p.topValue, { sign = true }) or "-")
-    ink(b.amount, p.top and "TEXT" or "OFF")
+    ink(b.amount, p.top and (role or "LABEL") or "OFF")
 end
 
 local function rowTip(b, row)
     local p = row.p
-    Kit.Tip(b, Units.Text(p.from, p.to), {
+    Kit.Tip(b, Units.Name(p.from, p.to), {
         { "Earned", D.Money(p.inn) },
         { "Spent", D.Money(p.out) },
         { "Net", D.Money(p.net, { sign = true }) },
@@ -189,11 +228,11 @@ end
 ---------------------------------------------------------------------------
 
 local function build(host)
-    V.units = Units.Chips(host)
-    V.table = D.Table(host, {
-        head = COLS, top = TOP, bottom = Kit.TOTAL_H, rowHeight = { line = ROW_H },
+    V.table = Kit.LedgerTable(host, {
+        head = COLS, rowHeight = { line = ROW_H },
         make = { line = makeRow },
         fill = { line = ns.Guard(function(b, row, cols) fillLine(b, row.p, cols) end, "ledger days row") },
+        key = function(row) return row.p and row.p.from end,
         onSort = ns.Guard(function(id, down)
             sortID, desc = id, down
             sortRows()
@@ -207,21 +246,16 @@ local function build(host)
     })
     V.table.head:SetSort(sortID, desc)
     V.total = Kit.TotalLine(host, makeRow)
-    V.empty = API.Text(V.table.view, "body", "CENTER")
-    V.empty:SetPoint("LEFT", V.table.view, "LEFT", 60, 0)
-    V.empty:SetPoint("RIGHT", V.table.view, "RIGHT", -60, 0)
-    V.empty:SetWordWrap(true)
+    V.empty = Kit.EmptyNote(V.table)
 end
 
 local function fill(host, s)
-    V.units.Pick(Units.Get())
-    V.units.Lay(EDGE, 0)
     V.rows = {}
     local sum = total(s)
     local most, longest, sources = { inn = sum.inn, out = sum.out, net = math.max(sum.inn, sum.out), amount = sum.topValue }, "", 0
     local seen = {}
     for i, p in ipairs(Ledger.Periods(s.char, LP.Range(), LP.Filter(), Units.Get())) do
-        p.label = whenText(p)
+        p.label = Units.Name(p.from, p.to)
         if #p.label > #longest then longest = p.label end
         if p.top and not seen[p.top] then
             seen[p.top] = true
@@ -230,14 +264,12 @@ local function fill(host, s)
         V.rows[i] = { kind = "line", p = p }
     end
     if sum.top then sources = math.max(sources, Kit.Wide(Kit.Source(sum.top))) end
-    local room = Kit.Size(host) - 2 * EDGE
-    money = Kit.GoldCols(COLS, most, { when = Kit.Wide(longest:gsub("%d", "8"), "body"), top = sources }, room - D.EDGE_ROOM)
+    money = Kit.GoldCols(COLS, most, { when = Kit.Wide(longest:gsub("%d", "8"), "body"), top = sources, gap = 12 }, room(host))
     sortRows()
     V.table:SetRows(V.rows)
     local any = #V.rows > 0
-    V.total:SetShown(any)
-    V.total.rule:SetShown(any)
-    if any then fillLine(V.total, sum, V.table.head:Layout(room)) end
+    V.total.SetOn(any)
+    if any then fillLine(V.total, sum, Kit.LedgerCols(V.table, host), "VALUE") end
     V.empty:SetShown(not any)
     if not any then
         V.empty:SetText(LP.EmptyText())
@@ -248,10 +280,10 @@ end
 LP.AddView("days", {
     text = "Days", tip = "Each day, week or month on one line.",
     build = build, fill = fill,
+    controls = function(host) return LP.ShowPick(host), LP.ByPick(host) end,
     words = function()
-        local n, one = #V.rows, ONE[Units.Get()]
-        if n == 0 then return nil end
-        return (n == 1 and "1 " .. one or Kit.Count(n) .. " " .. one .. "s"),
-            "Only the ones with gold in or out. A click on one shows its entries."
+        local n, one = #V.rows, Units.Get()
+        return n == 0 and "No " .. one .. "s" or n == 1 and "1 " .. one or Kit.Count(n) .. " " .. one .. "s", "Only the ones with gold in or out."
     end,
+    hint = function() return #V.rows > 0 and "Click a " .. Units.Get() .. " to see its entries" or nil end,
 })

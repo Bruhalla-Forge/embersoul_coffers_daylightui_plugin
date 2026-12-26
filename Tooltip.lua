@@ -16,7 +16,11 @@
 -- Public:
 --   Tooltip.Advice(itemID, count, bound) -> { key, text, reason, role } | nil
 --       key: "keep" | "ah" | "hold" | "disenchant" | "vendor". role: a color name
---       for the text. bound: true or false when known, nil to work it out.
+--       for the text. bound: true or false when known, nil to work it out. With
+--       "keep" it also has sell = { key, text, reason }: what to do if you sell it all the
+--       same, nil when there is nothing to say.
+--   Tooltip.Suggest(itemID, count | nil) -> { key, text, role, why, note, sell = { text, why } | nil } | nil
+--       the same suggestion for other places. note: a warning that goes with it, or nil.
 --   Tooltip.Deposit(itemID, qty, dur) -> copper, exact | nil
 --       dur: the game's duration index (default 3, 24 hours). exact is false for
 --       an estimate.
@@ -174,7 +178,8 @@ end
 
 ---------------------------------------------------------------------------
 -- The advice, in this order:
---   keep        one of your recipes uses it
+--   keep        one of your recipes uses it. What follows is then the advice for
+--               selling it anyway
 --   disenchant  one of your characters can (only you, for a bound item), and it
 --               beats both the vendor by your margin and the auction house
 --   ah          it sells, and what is left after the cut and the deposits you
@@ -242,20 +247,9 @@ local function disenchantValue(itemID, count, bound)
     return afterCut(value * count), charKey == Data.CharKey() and "You" or tostring(name)
 end
 
-function Tooltip.Advice(itemID, count, bound)
-    itemID = num(itemID)
-    if not itemID then return nil end
-    count = max(1, floor(num(count) or 1))
-    local facts = itemFacts(itemID)
-    if not facts then return nil end
-    bound = isBound(itemID, facts, bound)
+-- What to do with an item you don't keep. bound: known by now.
+local function sellAdvice(itemID, count, bound, facts)
     local vendor = facts.sellPrice * count
-
-    local recipes = recipesUsing(itemID)
-    if recipes > 0 then
-        return { key = "keep", text = "Keep for crafting", reason = "Used in " .. recipeWords(recipes) .. ".", role = "accent" }
-    end
-
     local usual = price("GetUsual", itemID)
     local perDay = price("GetPerDay", itemID)
     local sale, why = auctionValue(itemID, count, bound, usual, perDay)
@@ -287,6 +281,29 @@ function Tooltip.Advice(itemID, count, bound)
     return nil
 end
 
+function Tooltip.Advice(itemID, count, bound)
+    itemID = num(itemID)
+    if not itemID then return nil end
+    count = max(1, floor(num(count) or 1))
+    local facts = itemFacts(itemID)
+    if not facts then return nil end
+    bound = isBound(itemID, facts, bound)
+    local a = sellAdvice(itemID, count, bound, facts)
+    local recipes = recipesUsing(itemID)
+    if recipes == 0 then return a end
+    -- "No price yet" says nothing about what to do.
+    local sell = a and a.key ~= "unknown" and { key = a.key, text = a.text, reason = a.reason } or nil
+    return { key = "keep", text = "Keep for crafting", reason = "Used in " .. recipeWords(recipes) .. ".", role = "accent",
+             sell = sell }
+end
+
+function Tooltip.Suggest(itemID, count)
+    local a = Tooltip.Advice(itemID, count)
+    if not a then return nil end
+    return { key = a.key, text = a.text, role = a.role, why = a.reason, note = a.note,
+             sell = a.sell and { text = a.sell.text, why = a.sell.reason } or nil }
+end
+
 ---------------------------------------------------------------------------
 -- The lines. Each adds rows to out: { label, value, role } or { text = , role = }.
 -- ctx = { count, bound, worn }.
@@ -308,6 +325,7 @@ local function adviceLine(out, itemID, ctx)
     local a = Tooltip.Advice(itemID, ctx.count, ctx.bound)
     if not a then return end
     out[#out + 1] = { "Suggestion", a.text, a.role }
+    if a.sell then out[#out + 1] = { "If you sell it", a.sell.text } end
     -- The recipe count has a line of its own.
     if a.reason and not (a.key == "keep" and ns.Opt("tooltip.usedIn")) then
         out[#out + 1] = { text = a.reason, role = "LABEL" }
@@ -394,7 +412,7 @@ local function forget()
     if memoCount > 0 then memo, memoCount = {}, 0 end
 end
 for _, signal in ipairs({ "InventoryChanged", "PricesUpdated", "SettingsChanged", "RecipesUpdated",
-                          "MarketChanged", "PlayerReady" }) do
+                          "MarketChanged", "PlayerReady", "CharForgotten" }) do
     ns.Listen(signal, forget, "tooltip memo")
 end
 D.Style(forget, "tooltip memo")

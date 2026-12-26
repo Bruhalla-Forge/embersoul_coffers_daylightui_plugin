@@ -12,9 +12,11 @@
 --   D.Has(what) -> bool, live. "ask", "table", "stack", "itemicon", "columnhead",
 --       "footer", "why", "tile", "craft"; "auction" (their auction module is on and in
 --       charge); "tabs", "buy", "sell", "post", "seen", "requests" (that piece works).
---   D.Money(copper, { sign, pad, color }) -> text. nil or secret: "-". Negative:
+--   D.Money(copper, { sign, pad, all, color }) -> text. nil or secret: "-". Negative:
 --       a minus in front. sign: a plus in front of a gain. pad: always two digits
---       after the first coin, for columns. color = false: no color codes.
+--       after the first coin, for columns. all: every coin from the largest down, zeros
+--       too, with two digits after the first ("70s 00c", "1g 00s 05c", "5c").
+--       color = false: no color codes.
 --   D.Ask{ text, yes, no, onYes, owner, title, key, onNo, onClose, reload, width } -> bool
 --       (false: no box available). onYes runs inside the player's click. no = false:
 --       one button. owner: a frame the box sits by. key: a second question with the
@@ -70,6 +72,12 @@
 --   D.Why(parent) -> w. w:Set(text): the soft text card under a list.
 --   D.Tile(parent) -> t. t.Set(value, caption, color): a value over a caption, 40 px
 --       tall. You set its width and anchors; both texts are cut to it.
+--   D.MenuButton(parent, text, height) -> their button with the small arrow for a dropdown.
+--       b.SetLabel(text, min) writes the text at the left and sizes the button to it, at
+--       least min wide; b.text is that text. Set your own OnClick and open API.Menu there.
+--       API.Menu(b, keys, values, current, onPick, width, opts) hands these opts on: checked =
+--       fn(key) -> bool (a tick per row), keepOpen = true (the menu stays after a click),
+--       titles and hints = { [key] = true } (a heading, a quiet line), inks = { [key] = color }.
 --   D.CloseMenu()   shuts an open menu of API.Menu.
 --
 -- OUR OWN WINDOW
@@ -79,6 +87,10 @@
 --         spot = fn() -> the saved table its place is kept in, as .spot (nil: not kept),
 --         wait = fn() -> text | nil. While there is text it stands in for every page,
 --         tabs = { { id, text, build = fn(page), fill = fn(page, arg) }, ... },
+--         icons = { { key, icon, tip, onClick }, ... }: small icons left of the x, in this
+--           order. icon: the file name of one of DaylightUI's, or the full path of a picture
+--           of ours, white on a clear ground.
+--           tip: text, or fn() -> title, line.
 --         onOpen, onClose.
 --       The frame is made at the first Open, a page the first time it shows. page fills
 --       the window under its header. An error in build or fill turns that page off, with
@@ -98,6 +110,11 @@
 --   D.TipLine(text) -> a sentence for a tooltip, its coins level with the words
 --   D.MoneyWide(page, most, write) -> px for a right-aligned column of money up to most copper
 --   D.EDGE_ROOM: what D.Stack and D.Table leave free at their right edge (s:Width() and t.head:Layout(w) count it in)
+--   D.FillStack(stack, place, fill, spare)   draws a D.Stack again and keeps it scrolled where
+--       it was. fill(stack) adds the pieces (Begin and End are called here). place(long) puts
+--       the frame the stack is on: normally EDGE_ROOM past the lines, and with long = true
+--       without it, as the scroll bar stands right of the frame. spare, optional: px at the
+--       bottom the list may lose later without a new fill.
 --   D.Settings() -> our module's live saved table in the player's profile | nil before login
 --
 -- BUTTONS IN DAYLIGHTUI'S WINDOWS. icon is the full path of a picture. line: a second
@@ -106,6 +123,11 @@
 --   D.HeaderButton{ key, icon, text, tip, line, onClick, wanted } -> { Layout(), Shown() } | nil
 --       In the auction window's header, left of its other icons: the picture in its own
 --       colors with the text beside it. At file load.
+--   D.HeaderIcon{ key, icon, tip = fn() -> title, line = fn() -> text | nil, onClick, wanted,
+--         lit = fn() -> bool } -> { Layout(), Shown(), Paint() } | nil
+--       A small plain icon in the same header, always left of every D.HeaderButton. icon:
+--       white on a clear ground. Paint() asks lit() again: true keeps it in the accent
+--       color. tip and line are asked each time the tooltip opens. At file load.
 --   D.BagIcon{ key, icon, tip, line, onClick, wanted } -> { Layout(), Shown() } | nil
 --       icon: white on a clear ground, since DaylightUI draws it small and tints it.
 --       In the bag window's icon row, beside the search box. At file load. During a fight
@@ -126,6 +148,19 @@
 --   D.ShowTab(id) -> bool. Theirs are "buy", "sell" and "auctions".
 --   D.LinkBox(box, tabId)   a text box on your tab that takes the name of an item
 --       Shift-clicked while it has the cursor (without this the window turns to Buy).
+--   D.Side{ w, build = fn(panel), fill = fn(panel), changed = fn(shown, why) } -> side | nil
+--       The panel on the auction window's right edge, on every tab. One only.
+--       At file load. build is called once, when the panel first opens; fill on every opening
+--       and whenever side.Fill() is called. changed, optional: it came, went or found no room.
+--       side.Show(on) -> ok, why   what the player wants. It is kept, also while the window
+--           is closed: the panel opens with the window, and as soon as there is room.
+--       side.Shown(), side.Fill() (only while it shows), side.Fits() -> bool, why
+--       why: a sentence for a tooltip, when the screen is too narrow for window and panel.
+--       Where they don't fit at the window's place, the window stands further left while
+--       the panel is open. The place DaylightUI saves changes only when the player drags it.
+--   D.MineLink{ text = fn() -> text | nil, onClick, tip } -> { Paint() } | nil
+--       Words to click on My auctions, just left of its search box. nil: not there. tip:
+--       text or fn() -> text. Painted as the tab shows and on Paint(). At file load.
 --   D.OpenOnBuy(itemID, count) -> ok, why. Searches it on Buy, opens it and fills in the
 --       amount as the pages of sellers arrive. It never buys. The player's own filters
 --       on Buy still apply. A changed amount by the player ends the filling in.
@@ -142,8 +177,6 @@
 --       row filters too, from the results already in (no new search).
 --   D.Buy.AddSwitch{ text, get, set, tip } -> { Paint }   a small switch beside Max price.
 --       A click calls set(not get()), then refreshes the rows.
---   D.Buy.Side{ w, build = fn(panel), fill = fn(panel) } -> { Show(on), Fill(), Shown() }
---       The panel on the window's right edge, only while the Buy tab shows. One only.
 --
 --   D.Sell.Install{ decide, numbers, why, sub, low } -> bool. Once. Hand over your bare
 --       functions: a guard around them would hide an error that must hold the item.
@@ -167,9 +200,11 @@
 --   D.Sell.Hold(d, why), D.Sell.IsHeld(d) -> bool
 --   D.Sell.Round(copper, r, up) -> copper on the step the auction house takes
 --   D.Sell.HOURS = { 2, 8, 24 }
+--   D.Sell.OnChange(fn(r | nil), where)   after each repaint of the Sell tab, r the picked item
 --   D.Sell.Picked() -> r | nil. D.Sell.Repaint(): decide again for the whole list. Call it
 --       in the same click that changes a rule. Ignored from inside your own Sell functions.
---   D.Sell.Slot(build(frame), fill(frame, r)) -> bool. One frame, 220 x 38, under the
+--   D.Sell.Unit() -> copper each in the form right now, typed or decided | nil
+--   D.Sell.Slot(build(frame), fill(frame, r)) -> bool. One frame, 220 x 58, under the
 --       deposit card; hidden with it. fill runs after each repaint.
 --   D.Sell.Price(key) -> { unit, reason, why, held, about, hours, low, hint, age, have, coffers } | nil
 --       What a bag item goes up at right now, rules included, without picking it. nil only
@@ -223,6 +258,13 @@
 --   D.OnSeen(fn(itemID, unitMin, qty, at, exact), where)  every price they record. at: server
 --       time. exact = false: qty may be a first page only.
 --   D.Usual(itemID) -> copper | nil, their usual price
+--   D.DealShare() -> percent of the usual price up to which something counts as a deal: their
+--       Deal price setting, else ah.deals, else 70.
+--   D.FullScanAt() -> at | nil, known. When DaylightUI's Full scan last finished on this
+--       market, on time()'s clock. nil with known = true: never. known = false: it can't be
+--       told, so say nothing about it.
+--   D.Favorites() -> { itemID, ... } | nil, the favorites on their Buy tab, theirs to change
+--   D.OnFavorites(fn, where)   after one was added, taken off or learned from the game
 --   D.Request(ids, fn(id, price, qty, reason), where) -> ok, why. Needs the auction house open.
 --       price is this search's answer, never an older one. Without one reason says why:
 --       "none" (nobody sells it), "failed" (no answer), "closed", "timeout", "uncached", ...
@@ -231,6 +273,9 @@
 --   D.CraftPane(width) -> frame | nil. The same frame each call. Docked to the profession
 --       window, with its look, shown and hidden with it. Don't parent, anchor or show it.
 --       Their craft events come from ns.me.On("CraftShown", ...) and its like.
+--   D.OpenProfession(skillLineID) -> ok, why   opens that profession of this character. Only
+--       straight from a click or key, a fight included. nil: this game has no way to.
+--       UNVERIFIED (Topen): that the game takes the click on a button of ours.
 
 local ADDON, ns = ...
 
@@ -366,11 +411,38 @@ local function plainCoins(copper)
     return table.concat(out, " ")
 end
 
+-- One kind of coin with any number, a zero too. DaylightUI writes no zeros, so a single
+-- coin of the kind lends its look: color, picture or letter.
+local COIN_NAMES = { [10000] = "g", [100] = "s", [1] = "c" }
+local function coins(digits, unit, color)
+    local one = try(Widgets.Money, unit, { color = color })
+    local lead, rest = "", type(one) == "string" and one or ""
+    if rest:find("^|c%x%x%x%x%x%x%x%x") then lead, rest = rest:sub(1, 10), rest:sub(11) end
+    if not rest:find("^1%D") then return digits .. COIN_NAMES[unit] end
+    return lead .. digits .. rest:sub(2)
+end
+
+-- From the largest coin down every coin.
+local function allCoins(amount, color)
+    local g, s, c = math.floor(amount / 10000), math.floor(amount / 100) % 100, amount % 100
+    if g == 0 and s == 0 then return coins(tostring(c), 1, color) end
+    local text = coins(string.format("%02d", c), 1, color)
+    if g == 0 then return coins(tostring(s), 100, color) .. " " .. text end
+    local gold = try(Widgets.Money, g * 10000, { color = color })   -- with its thousands marks
+    if type(gold) ~= "string" or gold == "" then gold = g .. "g" end
+    return gold .. " " .. coins(string.format("%02d", s), 100, color) .. " " .. text
+end
+
 function D.Money(copper, opts)
     if ns.IsSecret(copper) or type(copper) ~= "number" or copper ~= copper then return "-" end
     local amount = math.floor(math.abs(copper) + 0.5)
-    local text = try(Widgets.Money, amount, { pad = opts and opts.pad, color = opts and opts.color })
-    if type(text) ~= "string" or text == "" then text = plainCoins(amount) end
+    local text
+    if opts and opts.all then
+        text = allCoins(amount, opts.color)
+    else
+        text = try(Widgets.Money, amount, { pad = opts and opts.pad, color = opts and opts.color })
+        if type(text) ~= "string" or text == "" then text = plainCoins(amount) end
+    end
     if amount > 0 then
         if copper < 0 then return "-" .. text end
         if opts and opts.sign then return "+" .. text end
@@ -535,6 +607,23 @@ end
 function D.Stack(parent, opts)
     if isFn(Parts.Stack) then return scrolls(parent, "stack", coinsInLine(stackRoom(Parts.Stack(parent, opts)))) end
 end
+function D.FillStack(stack, place, fill, spare)
+    local at, was = stack:Scrolled(), stack.coffersLong == true
+    local function isLong(long)
+        stack.coffersLong = long
+        place(long)
+        stack:Begin()
+        fill(stack)
+        local pieces = stack:End()
+        local first, last = pieces[1], pieces[#pieces]
+        local top, bottom = first and first:GetTop(), last and last:GetBottom()
+        if not (top and bottom) then return false end
+        return top - bottom > (stack.scroll:GetHeight() or 0) - (spare or 0) + 0.5
+    end
+    -- With the bar the lines are shorter and can wrap, so the list may be long only that way.
+    if isLong(was) ~= was and isLong(not was) and was then isLong(true) end
+    stack:ScrollTo(at)
+end
 function D.ColumnHead(parent, cols, onSort)
     if isFn(Widgets.ColumnHead) then return Widgets.ColumnHead(parent, cols, onSort) end
 end
@@ -556,6 +645,11 @@ function D.Why(parent)
     return card
 end
 function D.Tile(parent) if isFn(Widgets.Tile) then return Widgets.Tile(parent) end end
+function D.MenuButton(parent, text, height)
+    if not isFn(Widgets.MenuButton) then return nil end
+    local b = Widgets.MenuButton(parent, text, height)
+    return type(b) == "table" and isFn(b.SetLabel) and b.text and b or nil
+end
 function D.CloseMenu() try(Widgets.CloseMenu) end
 
 ---------------------------------------------------------------------------
@@ -626,6 +720,10 @@ local function keepScroll(page, fn)
         end
     end
 end
+
+-- DaylightUI makes an icon from a file of its own Media folder; a promised hold or our own
+-- drawing then puts our picture in its place. This one only has to be there.
+local STAND_IN = "ui-chevron.png"
 
 local KIT = { "New", "SetTitle", "SetIcon", "AddPage", "ShowPage", "Tabs", "PickTab", "Open", "Shut", "IsOpen",
     "Drag", "Spot", "PlaceTop", "Scale", "Keys", "KeysOn" }
@@ -744,6 +842,16 @@ function D.Window(spec)
                 end,
                 w = spec.w, h = spec.h,
             })
+        end
+        -- Each new icon goes leftmost, and the tabs make room for the ones already there.
+        for i = #(spec.icons or {}), 1, -1 do
+            local icon = spec.icons[i]
+            local tip, own = icon.tip, icon.icon:find("\\", 1, true) ~= nil
+            if isFn(Win.HeaderIcon) and isFn(icon.onClick) and (not own or isFn(me.SetIcon)) then
+                if own then me.SetIcon(spec.name, icon.key, { icon = icon.icon }) end
+                Win.HeaderIcon(new, own and STAND_IN or icon.icon, isFn(tip) and ns.Guard(tip, "window icon") or tip,
+                    ns.Guard(function(_, button) icon.onClick(button) end, "window icon click"), icon.key)
+            end
         end
         Win.Tabs(new, names, part.Guard(function(id) show(id) end, "window tab"))
         Win.Keys(new, part.Guard(onKey, "window key"))
@@ -1026,10 +1134,6 @@ end
 -- Our button in the auction window's header and our icon in the bag window's icon row
 ---------------------------------------------------------------------------
 
--- Their icons are files of their own Media folder. In the bags a promised hold puts our
--- picture in its place, in the header our own drawing does; this file only has to be there.
-local STAND_IN = "ui-chevron.png"
-
 local function iconParts(spec)
     local wanted, click = spec.wanted, ns.Guard(spec.onClick, tostring(spec.tip) .. " icon")
     return function() return wanted == nil or (isFn(wanted) and try(wanted) and true or false) end,
@@ -1085,6 +1189,20 @@ local function dressButton(b, spec)
     end
 end
 
+-- What goes in that header, once the window is made: a new one lands leftmost, so the
+-- buttons come before the plain icons, whichever file asked first.
+local headerFirst, headerLast = {}, {}
+local function inHeader(list, fn)
+    if AH.Window.frame then return fn() end
+    if #headerFirst + #headerLast == 0 then
+        whenBuilt(function()
+            tell(headerFirst)
+            tell(headerLast)
+        end, WHERE)
+    end
+    list[#list + 1] = fn
+end
+
 function D.HeaderButton(spec)
     if not works(headerPart) or not works(windowPart) or type(spec) ~= "table" or not isFn(spec.onClick) then return nil end
     if not headerPart.Need(Win, { "HeaderIcon" }, "Win") or not headerPart.Need(me, { "HideIcon" }, "API") then
@@ -1099,16 +1217,51 @@ function D.HeaderButton(spec)
         row.Layout()
     end, WHERE)
     function icon.Shown() return row and iconShown(row, spec.key) end
-    whenBuilt(headerPart.Guard(function()
+    inHeader(headerFirst, headerPart.Guard(function()
         local f = AH.Window.frame
-        -- A new one goes leftmost: left of the icon that swaps to the game's own window.
         local b = Win.HeaderIcon(f, STAND_IN, function() return spec.tip, spec.line end, click, spec.key, { wanted = wanted })
         headerPart:OnOff(function() try(me.HideIcon, f:GetName(), spec.key) end)
         fit = dressButton(b, spec)
         row = f.headerIcons
         icon.Layout()
         ns.HookScript(f, "OnShow", icon.Layout, WHERE)   -- a font can load late
-    end, WHERE), WHERE)
+    end, WHERE))
+    return icon
+end
+
+function D.HeaderIcon(spec)
+    if not works(windowPart) or type(spec) ~= "table" or not isFn(spec.onClick) then return nil end
+    local part = auctionPart("daylight.icon." .. tostring(spec.key), "A Coffers icon in the auction window")
+    if not works(part) or not part.Need(Win, { "HeaderIcon" }, "Win") or not part.Need(me, { "HideIcon", "SetIcon" }, "API") then
+        return nil
+    end
+    local wanted = iconParts(spec)
+    local click = ns.Guard(function(_, button) spec.onClick(button) end, "auction window icon click")
+    local tip = ns.Guard(function()
+        local title = spec.tip
+        if isFn(title) then title = title() end
+        return title, isFn(spec.line) and spec.line() or nil
+    end, "auction window icon tip")
+    local icon, row, b = {}, nil, nil
+    icon.Paint = part.Guard(function()
+        if b then b.SetLit(isFn(spec.lit) and spec.lit() and true or false) end
+    end, "auction window icon")
+    icon.Layout = part.Guard(function()
+        if not row then return end
+        row.Layout()
+        icon.Paint()
+    end, "auction window icon")
+    function icon.Shown() return row and iconShown(row, spec.key) end
+    inHeader(headerLast, part.Guard(function()
+        local f = AH.Window.frame
+        me.SetIcon(f:GetName(), spec.key, { icon = spec.icon })
+        b = Win.HeaderIcon(f, STAND_IN, tip, click, spec.key, { wanted = wanted })
+        part:OnOff(function() try(me.HideIcon, f:GetName(), spec.key) end)
+        row = f.headerIcons
+        icon.Paint()
+        -- the accent may be another one now
+        D.Style(part.Guard(function() b.Paint(b:IsMouseOver()) end, "auction window icon"), "auction window icon")
+    end, "auction window icon"))
     return icon
 end
 
@@ -1149,6 +1302,243 @@ function D.BagIcon(spec)
         bagPart:OnOff(function() try(me.HideIcon, "bags", spec.key) end)
     end)
     return icon
+end
+
+---------------------------------------------------------------------------
+-- The panel beside the auction window
+--
+-- DaylightUI hangs it on the window's right edge. Where the two don't fit on the screen,
+-- the window is anchored further left while the panel is open. DaylightUI saves a place
+-- only when the player drags the window, and reads it back each time it places it. So what
+-- it anchors is the window's home, and what stands here is only how far from home it is.
+---------------------------------------------------------------------------
+
+local sidePart = auctionPart("daylight.side", "The window beside the auction house")
+local Feel = type(Win.Feel) == "table" and Win.Feel or {}
+local Room = type(Win.Room) == "table" and Win.Room or {}
+local sideMade = false
+local sideWords      -- () -> how the panel stands, for the probe
+local NO_ROOM = "There is no room for it on this screen. Ctrl + mouse wheel makes the auction window smaller."
+
+-- Where along a frame or the screen an anchor point lies, from the left edge.
+local function across(point)
+    return point:find("LEFT", 1, true) and 0 or point:find("RIGHT", 1, true) and 1 or 0.5
+end
+
+local away           -- the home of a window that stands somewhere else, with at = its x now
+
+-- -> { point, rel, relPoint, x, y, at } | nil: the anchor DaylightUI gave its window, whatever
+-- we or its own moves (it slides aside for other windows, and in as it opens) did to it.
+local function homeOf(f)
+    if f:GetNumPoints() ~= 1 then return nil end
+    local point, rel, relPoint, x, y = f:GetPoint(1)
+    if ns.AnySecret(x, y) or type(x) ~= "number" or type(y) ~= "number" then return nil end
+    local slid, risen = try(Feel.OffsetX, f) or 0, try(Feel.Offset, f) or 0
+    local now = f.__feelAt
+    x = x - slid - (type(now) == "table" and tonumber(now.mx) or 0)
+    y = y - risen
+    if away and away.point == point and away.relPoint == relPoint
+        and math.abs(away.at - x) < 0.5 and math.abs(away.y - y) < 0.5 then return away end
+    away = nil                       -- DaylightUI placed it anew
+    return { point = point, rel = rel, relPoint = relPoint, x = x, y = y, at = x }
+end
+
+-- The anchor's x with which a panel of this width fits beside the window, or nil when the
+-- screen is too narrow for both. At home when that fits.
+local function xBeside(f, home, w)
+    if home.rel ~= nil and home.rel ~= UIParent then return home.x end
+    local scale = f:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    local screen, edge = UIParent:GetWidth() / scale, (Room.EDGE or 4) / scale
+    local own = type(f.goalW) == "number" and f.goalW or f:GetWidth()
+    local both = own + (Win.SIDE_GAP or 6) + w
+    if both > screen then return nil end
+    local left = screen * across(home.relPoint) + home.x - own * across(home.point)
+    local seen = math.max(0, math.min(left, screen - own))      -- the game keeps it on the screen
+    local to = math.max(0, math.min(seen, screen - edge - both))
+    if to >= seen then return home.x end
+    local by = left - to
+    by = type(DUI.Pixel) == "table" and try(DUI.Pixel.Snap, f, by) or by
+    return home.x - by
+end
+
+-- Puts the window's anchor at x. animate: it glides there, on the slide DaylightUI moves its
+-- windows aside with, so its own next move takes over from wherever this one is.
+local function standAt(f, home, x, animate)
+    if math.abs(home.at - x) < 0.01 then return false end
+    local from = home.at + (try(Feel.OffsetX, f) or 0)
+    home.at = x
+    away = x ~= home.x and home or nil
+    f:ClearAllPoints()
+    f:SetPoint(home.point, home.rel or UIParent, home.relPoint, x, home.y)
+    if animate and isFn(Feel.Glide) and isFn(Feel.Cancel) and isFn(Feel.Slide) then
+        try(Feel.Cancel, f, "slide")
+        try(Feel.Glide, f, from - x, 0)          -- draws it where it was
+        try(Feel.Cancel, f, "glide")
+        try(Feel.Slide, f, 0)
+    end
+    return true
+end
+
+function D.Side(spec)
+    if sideMade or not works(sidePart) or not works(windowPart) then return nil end
+    if type(spec) ~= "table" or type(spec.w) ~= "number" or not isFn(spec.build) then return nil end
+    if not sidePart.Need(Win, { "Side" }, "Win") then return nil end
+    sideMade = true
+    local WHERE = "auction side window"
+    local side = {}
+    local panel                      -- theirs, once the window exists
+    local on, broken = false, false
+    local told, toldWhy = false, nil
+    local tellChange = ns.Guard(isFn(spec.changed) and spec.changed or function() end, WHERE .. " changed")
+
+    local function windowOpen() return try(AH.Window.IsOpen) == true end
+
+    -- opening: DaylightUI has placed its window and shows it next.
+    local function sync(animate, opening)
+        if not panel or not (opening or windowOpen()) then return end
+        local f = AH.Window.frame
+        if f.dragging then return end                -- looked at again when it is let go
+        if try(Win.Held, f) then
+            return ns.AfterCombat(function() sync(false) end, "side.place", WHERE)
+        end
+        animate = animate and windowOpen()
+        local show, why = on and not broken and works(sidePart), nil
+        local home = homeOf(f)
+        local x = home and home.x
+        if show and home then
+            x = xBeside(f, home, spec.w)
+            if not x then show, why, x = false, NO_ROOM, home.x end
+        end
+        local moved = home and standAt(f, home, x, animate)
+        if show ~= panel.Shown() then
+            panel.Show(show, animate)                -- DaylightUI's other windows make room
+        elseif moved and windowOpen() then
+            try(Room.Lay)
+        end
+        show = panel.Shown() == true
+        if show ~= told or why ~= toldWhy then
+            told, toldWhy = show, why
+            tellChange(show, why)
+        end
+    end
+    sync = sidePart.Guard(sync, WHERE)
+
+    local function run(fn, p)
+        if broken or not isFn(fn) then return end
+        local ok, err = pcall(fn, p)
+        if ok then return end
+        broken = true
+        ns.Print("the window beside the auction house had an error and is off until you /reload. Error: %s", tostring(err))
+        ns.After(0, function() sync(false) end, WHERE)
+    end
+
+    function side.Shown() return on and panel ~= nil and panel.Shown() == true end
+    function side.Fill() if side.Shown() and windowOpen() then panel.Fill() end end
+    side.Fits = function()
+        local f = panel and works(sidePart) and AH.Window.frame
+        local home = f and homeOf(f)
+        if home and not xBeside(f, home, spec.w) then return false, NO_ROOM end
+        return true
+    end
+    function side.Show(show)
+        on = show and true or false
+        sync(true)
+        if not on then return true end
+        if broken or not works(sidePart) then return false, "It had an error and is off until you /reload." end
+        return side.Fits()
+    end
+
+    function sideWords()
+        local f = panel and AH.Window.frame
+        local home = f and homeOf(f)
+        if not home then return on and "wanted, not made yet" or "not made yet" end
+        return string.format("%s, %s; window at %.0f, home %.0f, scale %.2f; screen %.0f wide", on and "wanted" or "not wanted",
+            panel.Shown() and "open" or side.Fits() and "closed" or "no room", home.at, home.x, f:GetScale(), UIParent:GetWidth())
+    end
+
+    whenBuilt(sidePart.Guard(function()
+        local f = AH.Window.frame
+        panel = Win.Side(f, { w = spec.w,
+            build = function(p) run(spec.build, p) end,
+            fill = function(p) run(spec.fill, p) end })
+        ns.HookScript(f, "OnDragStop", function()
+            away = nil                               -- where the player let go is home now
+            sync(true)
+        end, WHERE)
+        sidePart:OnOff(function()
+            on = false
+            local home = homeOf(f)
+            if home then standAt(f, home, home.x, false) end
+            panel.Show(false, false)
+        end)
+    end, WHERE), WHERE)
+    D.OnAuction("Tab", function() sync(true, true) end, WHERE)
+    D.OnAuction("WindowClosed", function() away = nil end, WHERE)
+    -- DaylightUI scales its window, or puts it back at its first place.
+    for _, fn in ipairs({ "Apply", "ResetSpot" }) do
+        if isFn(AH.Window[fn]) then sidePart.Hook(AH.Window, fn, function() sync(false) end) end
+    end
+    for _, event in ipairs({ "UI_SCALE_CHANGED", "DISPLAY_SIZE_CHANGED" }) do
+        ns.On(event, function() ns.Debounce("side.screen", 0.2, function() sync(false) end, WHERE) end, WHERE)
+    end
+    return side
+end
+
+---------------------------------------------------------------------------
+-- My auctions: words to click beside its search box
+---------------------------------------------------------------------------
+
+local minePart = auctionPart("daylight.minelink", "The Coffers link on My auctions")
+
+function D.MineLink(spec)
+    if not works(minePart) or not works(windowPart) or type(spec) ~= "table" then return nil end
+    if not (isFn(spec.text) and isFn(spec.onClick)) then return nil end
+    local WHERE = "link on My auctions"
+    local link, b = {}, nil
+    local function ink()
+        if b:IsMouseOver() then b.text:SetTextColor(1, 1, 1) else b.text:SetTextColor(API.Accent()) end
+    end
+    link.Paint = minePart.Guard(function()
+        if not b then return end
+        local words = spec.text()
+        local there = type(words) == "string" and words ~= ""
+        if there then
+            b.text:SetText(words)
+            b:SetWidth(math.max(1, math.ceil(b.text:GetUnboundedStringWidth())))
+            ink()
+        end
+        b:SetShown(there)
+    end, WHERE)
+    whenBuilt(minePart.Guard(function()
+        local page = AH.AuctionsPage and AH.AuctionsPage.page
+        local box = type(page) == "table" and page.search
+        if type(box) ~= "table" then return minePart:Disable("this DaylightUI has no search box on My auctions") end
+        b = CreateFrame("Button", nil, box:GetParent())
+        b:SetHeight(24)
+        b:SetPoint("RIGHT", box, "LEFT", -14, 0)
+        b.text = API.Text(b, "body", "RIGHT")
+        b.text:SetWordWrap(false)
+        b.text:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+        b:Hide()
+        b:SetScript("OnClick", ns.Guard(function() spec.onClick() end, WHERE .. " click"))
+        ns.HookScript(b, "OnEnter", function(self)
+            ink()
+            local tip = isFn(spec.tip) and spec.tip() or spec.tip
+            if type(tip) ~= "string" or tip == "" then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(tip, nil, nil, nil, nil, true)
+            GameTooltip:Show()
+        end, WHERE)
+        ns.HookScript(b, "OnLeave", function(self)
+            ink()
+            if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end, WHERE)
+        minePart:OnOff(function() b:Hide() end)
+        link.Paint()
+    end, WHERE), WHERE)
+    D.OnAuction("Tab", function(id) if id == "auctions" then link.Paint() end end, WHERE)
+    D.Style(link.Paint, WHERE)
+    return link
 end
 
 ---------------------------------------------------------------------------
@@ -1208,7 +1598,7 @@ function D.OpenOnBuy(itemID, count)
 end
 
 ---------------------------------------------------------------------------
--- Buy: the open item, the text under it, the row filters, the switch, the panel
+-- Buy: the open item, the text under it, the row filters, the switch
 ---------------------------------------------------------------------------
 
 local buyPart = auctionPart("daylight.buy", "What Coffers adds to the Buy tab")
@@ -1361,52 +1751,6 @@ function Buy.AddSwitch(spec)
         D.OnAuction("Tab", function(id) if id == "buy" then switch.Paint() end end, "Buy switch")
     end, "Buy switch")
     return switch
-end
-
-local sideMade = false
-function Buy.Side(spec)
-    if sideMade or not works(windowPart) then return nil end
-    if type(spec) ~= "table" or type(spec.w) ~= "number" or not isFn(spec.build) then return nil end
-    if not isFn(Win.Side) then
-        without("daylight.buyside", "The price panel beside the Buy tab", "Win.Side")
-        return nil
-    end
-    sideMade = true
-    local side = {}
-    local panel          -- theirs, once the window exists
-    local on, broken = false, false
-
-    local function sync(animate)
-        if not panel then return end
-        local f = AH.Window.frame
-        local show = on and not broken and not ns.dead and f.tab == "buy"
-        if show ~= panel.Shown() then panel.Show(show, animate) end
-    end
-    local function run(fn, p)
-        if broken or not isFn(fn) then return end
-        local ok, err = pcall(fn, p)
-        if ok then return end
-        broken = true
-        ns.Print("the panel beside Buy had an error and is off until you /reload. Error: %s", tostring(err))
-        ns.After(0, function() sync(false) end, "Buy panel")
-    end
-
-    function side.Show(show)
-        on = show and true or false
-        sync(D.AuctionOpen())
-    end
-    function side.Shown() return panel ~= nil and panel.Shown() == true end
-    function side.Fill() if side.Shown() then panel.Fill() end end
-
-    whenBuilt(function()
-        panel = Win.Side(AH.Window.frame, { w = spec.w,
-            build = function(p) run(spec.build, p) end,
-            fill = function(p) run(spec.fill, p) end })
-        sync(false)
-    end, "Buy panel")
-    D.OnAuction("Tab", function() sync(true) end, "Buy panel")
-    D.OnAuction("WindowOpened", function() sync(false) end, "Buy panel")
-    return side
 end
 
 ---------------------------------------------------------------------------
@@ -1582,6 +1926,17 @@ function Sell.Picked()
     return try(SP.Row, SP.picked)
 end
 
+-- The price each in the form right now, typed or decided | nil.
+function Sell.Unit()
+    local r = Sell.Picked()
+    if not r or type(r.d) ~= "table" then return nil end
+    local _, unit = try(SP.Numbers, r)
+    return type(unit) == "number" and unit or nil
+end
+
+local sellFns = {}
+function Sell.OnChange(fn, where) return works(sellPart) and addTo(sellFns, fn, where) end
+
 local function fillSlot()
     if not (slot and slot.frame and slotShows) then return end
     local outer = busy
@@ -1600,7 +1955,7 @@ local function makeSlot()
     local frame = CreateFrame("Frame", nil, box)   -- the card's child: hidden and faded with it
     frame:SetPoint("TOPLEFT", box, "BOTTOMLEFT", 0, -6)
     frame:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", 0, -6)
-    frame:SetHeight(38)
+    frame:SetHeight(58)   -- the Rule button and two lines
     slot.frame = frame
     slot.build(frame)
     slotShows = true
@@ -1665,7 +2020,9 @@ local function hookSell()
     me.Hook(SP, "Paint", function()
         fillSlot()
         passHeld()
+        if #sellFns > 0 then tell(sellFns, Sell.Picked()) end
     end)
+    me.Hook(SP, "PaintBox", fillSlot)      -- a typed price repaints only the card
     if isFn(SP.Pick) and isFn(SP.Skip) then
         me.Hook(SP, "Pick", function(key, byHand)
             auto = not byHand and key or nil
@@ -1971,6 +2328,63 @@ function D.Usual(itemID)
     return type(usual) == "number" and usual > 0 and usual or nil
 end
 
+function D.DealShare()
+    local share = AH and BP and try(BP.Deal)
+    if type(share) ~= "number" then share = ns.Opt and ns.Opt("ah.deals") end
+    if type(share) ~= "number" or share < 1 or share > 100 then return 70 end
+    return math.floor(share + 0.5)
+end
+
+function D.FullScanAt()
+    if not auctionOn() or type(AH.Store) ~= "table" or not isFn(AH.Store.FullScanAt) then return nil, false end
+    local market = type(AH.Ruleset) == "table" and try(AH.Ruleset.Key)
+    if not market then return nil, false end
+    local ok, at = pcall(AH.Store.FullScanAt, market)
+    if not ok then return nil, false end
+    if at == nil then return nil, true end
+    -- kept on the server's clock
+    local server = type(AH.Game) == "table" and try(AH.Game.Now)
+    if ns.AnySecret(at, server) or type(at) ~= "number" or type(server) ~= "number" then return nil, false end
+    return math.min(time(), at - server + time()), true
+end
+
+local favoritePart = auctionPart("daylight.favorites", "Following your favorites on the Buy tab")
+local favoriteFns, favoritesWere = {}, nil
+
+function D.Favorites()
+    if not auctionOn() or not BP then return nil end
+    local list = try(BP.Favorites)
+    if type(list) ~= "table" then return nil end
+    local out, has = {}, {}
+    for _, id in ipairs(list) do
+        if type(id) == "number" and not has[id] then
+            has[id] = true
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+function D.OnFavorites(fn, where)
+    if not works(favoritePart) or not favoritePart.Need(BP, { "Favorites", "SetFavorite", "SortRows" }, "BuyPage") then return false end
+    if #favoriteFns == 0 then
+        local function look()
+            local now = table.concat(D.Favorites() or {}, " ")
+            if now == favoritesWere then return end
+            favoritesWere = now
+            tell(favoriteFns)
+        end
+        favoritePart.Hook(BP, "SetFavorite", look)
+        if isFn(BP.Forget) then favoritePart.Hook(BP, "Forget", look) end      -- "Clear favorites" in the options
+        -- A search of all favorites brings in the ones set in the game's own window.
+        favoritePart.Hook(BP, "SortRows", function()
+            local query = type(BP.state) == "table" and BP.state.query
+            if type(query) == "table" and query.favorites then look() end
+        end)
+    end
+    return addTo(favoriteFns, fn, where)
+end
+
 local function requester()
     local bridge = live and DUI.AuctionPrices
     return type(bridge) == "table" and isFn(bridge.Request) and bridge.Request or nil
@@ -2096,6 +2510,20 @@ function D.CraftPane(width)
     return pane
 end
 
+function D.OpenProfession(skillLineID)
+    local craft = type(C_TradeSkillUI) == "table" and C_TradeSkillUI or {}
+    if not isFn(craft.OpenTradeSkill) or type(skillLineID) ~= "number" then return nil end
+    local shown = _G.ProfessionsFrame        -- DaylightUI keeps it shown behind its own window
+    if type(shown) == "table" and shown:IsShown() then
+        local open = try(craft.GetBaseProfessionInfo)
+        local id = type(open) == "table" and open.professionID
+        if not ns.IsSecret(id) and id == skillLineID then return true end
+    end
+    local ok, opened = pcall(craft.OpenTradeSkill, skillLineID)
+    if ok and opened then return true end
+    return false, "The game didn't open that profession. Open it yourself."
+end
+
 ---------------------------------------------------------------------------
 -- What works
 ---------------------------------------------------------------------------
@@ -2133,5 +2561,6 @@ ns.Probe.Register("daylight", function(add)
     for _, t in ipairs(tabs) do
         add("tab %s: %s", t.id, t.broken and "had an error" or t.page and "built" or t.added and "added" or "not in the window")
     end
+    add("side window: %s", sideWords and sideWords() or "none")
     add("rules on Sell: %s; last rule error: %s", rules and "installed" or "none", tostring(Sell.lastError or "none"))
 end)

@@ -281,6 +281,7 @@ ns.Listen("RecipesUpdated", clearSkills, "disenchant skills")
 ns.Listen("MarketChanged", function() whoCache = {} end, "disenchant who")
 ns.Listen("DataReady", clearSkills, "disenchant data")
 ns.Listen("PlayerReady", clearSkills, "disenchant ready")
+ns.Listen("CharForgotten", clearSkills, "disenchant forgotten")
 ns.On("SKILL_LINES_CHANGED", clearSkills, "disenchant skill lines")
 
 -- This character's Enchanting skill from the game, used only while nothing is

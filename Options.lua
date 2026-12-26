@@ -3,7 +3,8 @@
 -- Registers our module with DaylightUI, so the settings (ns.DEFAULTS) live in the
 -- player's DaylightUI profile, and draws the pages of our section in its options:
 -- Tooltips, Auction house, Professions, Window and buttons, and Data. The rows and pages follow
--- DaylightUI's API.md. Fires SettingsChanged(path, value) when one changes.
+-- DaylightUI's API.md. Fires SettingsChanged(path, value) when one changes. What shows under
+-- "What to do now" is chosen on the Overview page (Todo.lua), not here.
 
 local ADDON, ns = ...
 if ns.idle then return end
@@ -53,41 +54,21 @@ for _, r in ipairs(Data.RULESETS) do
     MARKET_WORDS[r.key] = r.label
 end
 
-local function pickMarket(key)
-    if key == "auto" then
-        if not Data.UseGameMarket() then
-            ns.Print("the game doesn't say which auction house you're on, so nothing changed.")
-        end
-    else
-        Data.SetMarket(Data.MakeMarketKey(Data.Region(), key), true)
-    end
-    API.RefreshOptions()
-end
-
-local function currentMarket()
-    if not Data.MarketChosen() then return "auto" end
-    return (tostring(Data.MarketKey()):match("%-(.+)$"))
-end
-
 local marketRow = {
-    type = "custom", label = "This character's auction house", fits = true,
-    build = function(row)
-        row.coffersName = API.Text(row, "body", "LEFT")
-        row.coffersName:SetPoint("LEFT", row, "LEFT", ROW_PAD, 0)
-        local b = API.Button(row, "", 24)
-        b:SetSize(170, 24)
-        b:SetPoint("RIGHT", row, "RIGHT", -ROW_PAD, 0)
-        b:SetScript("OnClick", ns.Guard(function()
-            API.Menu(b, MARKET_KEYS, MARKET_WORDS, currentMarket(), ns.Guard(pickMarket, "market menu"), 170)
-        end, "market button"))
-        row.coffersButton = b
+    type = "dropdown", label = "This character's auction house", values = MARKET_WORDS, order = MARKET_KEYS,
+    desc = "Which auction house's prices and gold belong to this character. Change it only when the game gets it wrong.",
+    get = function()
+        return Data.MarketChosen() and tostring(Data.MarketKey()):match("%-(.+)$") or "auto"
     end,
-    update = function(row)
-        ink(row.coffersName, "TEXT")
-        row.coffersName:SetText("This character's auction house")
-        row.coffersButton.text:SetText(Data.MarketLabel(Data.MarketKey()))
+    set = function(key)
+        if key ~= "auto" then return Data.SetMarket(Data.MakeMarketKey(Data.Region(), key), true) end
+        if Data.UseGameMarket() then return true end
+        ns.Print("the game doesn't say which auction house you're on, so nothing changed.")
+        return false
     end,
-    height = function() return 34 end,
+    -- The one that counts now, also while the game decides. Not in DaylightUI's API.md: without
+    -- it the box shows the choice instead.
+    shownAs = function() return Data.MarketLabel(Data.MarketKey()) end,
 }
 
 -- 12345 -> "12,345"
@@ -119,27 +100,27 @@ local function sizeText()
 end
 
 ---------------------------------------------------------------------------
--- Reset buttons. A press asks in DaylightUI's question box; without the box a
+-- Delete buttons. A press asks in DaylightUI's question box; without the box a
 -- second press within a few seconds is the answer.
 ---------------------------------------------------------------------------
 
-local armed = {}   -- reset name -> GetTime() of the first press
+local armed = {}   -- what to delete -> GetTime() of the first press
 
-local function resetButton(name, label, desc, question, done, run)
+local function deleteButton(name, label, desc, question, done, run)
     local function go()
         if run() then
             ns.Print(done)
         else
-            ns.Print("nothing can be saved right now, so nothing was reset.")
+            ns.Print("nothing can be saved right now, so nothing was deleted.")
         end
         API.RefreshOptions()
     end
     return {
-        type = "button", label = label, text = "Reset", desc = desc,
+        type = "button", label = label, text = "Delete", desc = desc,
         func = ns.Guard(function()
             local ask = ns.D.Ask
-            if type(ask) == "function" and ask({ text = question, yes = "Reset", no = "Keep it",
-                    onYes = ns.Guard(go, "reset " .. name) }) ~= false then
+            if type(ask) == "function" and ask({ text = question, yes = "Delete", no = "Keep it",
+                    onYes = ns.Guard(go, "delete " .. name) }) ~= false then
                 return
             end
             local at = armed[name]
@@ -150,7 +131,7 @@ local function resetButton(name, label, desc, question, done, run)
                 return go()
             end
             ns.Print("%s Press the button again to do it.", question)
-        end, "reset button " .. name),
+        end, "delete button " .. name),
     }
 end
 
@@ -203,15 +184,17 @@ local auctions = {
             { type = "toggle", key = "alerts.undercut", label = "Undercut alerts",
               desc = "A chat line when someone undercuts one of your auctions, while the auction window is open." },
         } },
+        { label = "Side window", items = {
+            { type = "toggle", key = "side.on", label = "Side window",
+              desc = "A Coffers window at the right of the auction window, on every tab: your shopping list, prices, deals, your favorites, what to craft and what to do today. A button beside the Coffers button opens and closes it." },
+        } },
         { label = "Buying", items = {
             { type = "toggle", key = "ah.shopping", label = "Shopping tab", reload = true,
-              desc = "Your shopping list at the auction house, with Search all and Buy next. The tab comes or goes after a /reload." },
+              desc = "Your shopping list at the auction house, with a button that opens the next item on Buy. The tab comes or goes after a /reload." },
+            { type = "toggle", key = "alerts.vendor", label = "Vendor reminder",
+              desc = "A chat line when a vendor you open sells something on your shopping list." },
             { type = "toggle", key = "ah.buyInfo", label = "Extra facts on the Buy tab",
               desc = "For the open item: sales per day, how many you own, what yours cost, and what each costs on average for the amount you're buying." },
-            { type = "toggle", key = "ah.chart", label = "Price chart on the Buy tab",
-              desc = "The open item's price history beside the window." },
-            { type = "slider", key = "ah.deals", label = "Deals: percent of the usual price", min = 30, max = 95, step = 5,
-              desc = "Deals only shows items at or under this share of their usual price." },
         } },
     },
 }
@@ -221,9 +204,7 @@ local professions = {
     groups = {
         { label = "Shopping panel", items = {
             { type = "toggle", key = "pane.on", label = "Shopping panel",
-              desc = "A panel on the profession window's right edge: materials, prices and your shopping list." },
-            { type = "toggle", key = "pane.folded", label = "Fold the panel", disabled = off("pane.on"),
-              desc = "Shows the panel as a thin strip. The fold button on the panel changes this too." },
+              desc = "A panel on the profession window's right edge: materials, prices and your shopping list. A button on the panel folds it to a thin strip." },
         } },
     },
 }
@@ -277,14 +258,14 @@ local data = {
             infoRow("Memory used", sizeText),
         } },
         { label = "Market", items = { marketRow } },
-        { label = "Reset", items = {
-            resetButton("prices", "Price history", "Deletes every price seen so far, on every market.",
+        { label = "Delete data", items = {
+            deleteButton("prices", "Price history", "Deletes every price seen so far, on every market.",
                 "Delete all price history? This can't be undone.",
                 "price history deleted.", Data.ResetPrices),
-            resetButton("gold", "Gold history", "Deletes the gold history of all your characters, the archive too. Your savings goal and the items you follow stay.",
+            deleteButton("gold", "Gold history", "Deletes the gold history of all your characters, the archive too. Your savings goal and the items you added to the Ledger's Items stay.",
                 "Delete the gold history of all your characters, the archive too? This can't be undone.",
                 "gold history deleted.", Data.ResetGold),
-            resetButton("shopping", "Shopping list", "Empties your shopping list.",
+            deleteButton("shopping", "Shopping list", "Empties your shopping list.",
                 "Empty your shopping list? This can't be undone.",
                 "shopping list emptied.", Data.ResetShopping),
         } },

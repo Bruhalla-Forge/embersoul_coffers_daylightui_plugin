@@ -1,31 +1,33 @@
 -- EmberSoul Coffers: the Characters view of the Ledger page (GPL-3.0, see Core.lua).
 --
 -- A line for every character on this auction house, whichever one is picked: gold on hand, and
--- what it earned and spent. A click opens that character's entries in the List. The last
--- line is the total.
+-- what it earned and spent, only from the source or in the zone that is picked. A click opens
+-- that character's entries in the List, a right-click can forget one that no longer exists.
+-- The last line is the total.
 
 local ADDON, ns = ...
 if ns.idle then return end
 
-local API, D, Ledger, Maths, LP = ns.API, ns.D, ns.Ledger, ns.Maths, ns.LedgerPage
+local API, D, Data, Ledger, Maths, LP = ns.API, ns.D, ns.Data, ns.Ledger, ns.Maths, ns.LedgerPage
 local Kit = LP.Kit
 local ink, newText = Kit.Ink, Kit.Text
 
-local EDGE = LP.EDGE
-local ROW_H = 28
+local ROW_H = 30
 local COLS = {
     { id = "name", text = "Character", fill = true, sort = true },
-    { id = "gold", text = "Gold on hand", width = 90, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "inn", text = "Earned", width = 90, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "out", text = "Spent", width = 90, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "net", text = "Net", width = 90, justify = "RIGHT", sort = true, highFirst = true },
-    { id = "seen", text = "Last seen", width = 90, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "gold", text = "Gold on hand", width = 1, wish = 128, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "inn", text = "Earned", width = 1, wish = 128, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "out", text = "Spent", width = 1, wish = 128, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "net", text = "Net", width = 1, wish = 128, justify = "RIGHT", sort = true, highFirst = true },
+    { id = "seen", text = "Last seen", width = 1, wish = 124, justify = "RIGHT", sort = true, highFirst = true },
 }
 local CELLS = { "name", "gold", "inn", "out", "net", "seen" }
 
 local V = {}
 local sortID, desc             -- nil: you first, then by name
 local money = D.Money
+
+local function guard(fn, where) return ns.Guard(fn, "ledger characters " .. where) end
 
 local SORT = {
     name = function(c) return c.label end,
@@ -68,11 +70,9 @@ local function fillLine(b, c, cols)
         Kit.Who(b.name, c)
     end
     Kit.Gold(b.gold, c.gold, money, "VALUE")
-    Kit.Gold(b.inn, some(c.inn), money, "GOOD")
-    Kit.Gold(b.out, some(c.out), money, "BAD")
-    local moved = c.inn ~= 0 or c.out ~= 0
-    b.net:SetText(moved and money(c.net, { sign = true }) or "-")
-    ink(b.net, not moved and "OFF" or c.net > 0 and "GOOD" or c.net < 0 and "BAD" or "LABEL")
+    Kit.Gold(b.inn, some(c.inn), money, "VALUE")
+    Kit.Gold(b.out, some(c.out), money, "VALUE")
+    Kit.Net(b.net, (c.inn ~= 0 or c.out ~= 0) and c.net or nil, money)
     b.seen:SetText(c.seen)
     ink(b.seen, "LABEL")
 end
@@ -84,20 +84,17 @@ local function rowTip(b, row)
         { "Earned", D.Money(c.inn) },
         { "Spent", D.Money(c.out) },
         { "Net", D.Money(c.net, { sign = true }) },
-        { "Last seen", c.seen },
+        { "Last seen", c.isMe and "now" or c.lastSeen and Maths.When(c.lastSeen) or "not known yet" },
     }
     if V.picked == c.charKey then lines[#lines + 1] = "This is the character picked above." end
-    lines[#lines + 1] = "Click to see its entries."
+    lines[#lines + 1] = "Click to see only their gold, right-click for more."
     Kit.Tip(b, c.label, lines, "ANCHOR_RIGHT")
 end
 
--- The rows in their order, below them why there is only one, and the picked one marked.
+-- The rows in their order, and the picked one marked.
 local function show(keep)
     sortRows()
-    local list = {}
-    for i, row in ipairs(V.rows) do list[i] = row end
-    if V.why then list[#list + 1] = { kind = "why", text = V.why } end
-    V.table:SetRows(list, keep)
+    V.table:SetRows(V.rows, keep)
     local at
     for i, row in ipairs(V.rows) do
         if row.c.charKey == V.picked then at = i end
@@ -105,62 +102,119 @@ local function show(keep)
     V.table:Pick(at)
 end
 
+---------------------------------------------------------------------------
+-- A character
+---------------------------------------------------------------------------
+
+-- A source or zone that is picked counts here too, so it stays; `show` would let go of it.
+local function openEntries(c)
+    LP.Set({ view = "list", char = c.charKey, show = not LP.State().only and "all" or nil, search = "" })
+end
+
+local function forget(owner, c)
+    local goal = Data.db and Data.db.goal
+    local saves = type(goal) == "table" and goal.char == c.charKey
+    local shown = D.Ask({
+        key = "coffers forget character", owner = owner, title = "Forget " .. c.name .. "?",
+        text = "Their gold, items and entries then no longer count anywhere in Coffers. This can't be undone."
+            .. (saves and " Your savings goal then counts all characters." or "")
+            .. " If you log in on " .. c.name .. " again, Coffers starts over with them.",
+        yes = "Forget", no = "Keep",
+        onYes = function()
+            -- LedgerChanged fills the page again
+            local ok, why = Data.ForgetChar(c.charKey)
+            if not ok then ns.Print("%s", why) end
+        end,
+    })
+    if not shown then ns.Print("Nothing was forgotten. This version of DaylightUI can't ask you first.") end
+end
+
+local function rowMenu(b, c)
+    local keys = { "entries", "forget" }
+    local words = { entries = "See only their gold", forget = c.isMe and "The one you're on can't be forgotten" or "Forget this character..." }
+    API.Menu(b, keys, words, nil, guard(function(key)
+        if key == "entries" then return openEntries(c) end
+        if not c.isMe then forget(b, c) end
+    end, "menu"), 200, { atCursor = true, hints = c.isMe and { forget = true } or nil })
+end
+
+---------------------------------------------------------------------------
+-- The view
+---------------------------------------------------------------------------
+
 local function build(host)
-    V.table = D.Table(host, {
-        head = COLS, top = 0, bottom = Kit.TOTAL_H, rowHeight = { line = ROW_H },
+    V.table = Kit.LedgerTable(host, {
+        head = COLS, rowHeight = { line = ROW_H },
         make = { line = makeRow },
-        fill = { line = ns.Guard(function(b, row, cols) fillLine(b, row.c, cols) end, "ledger characters row") },
-        onSort = ns.Guard(function(id, down)
+        fill = { line = guard(function(b, row, cols) fillLine(b, row.c, cols) end, "row") },
+        key = function(row) return row.c.charKey end,
+        onSort = guard(function(id, down)
             sortID, desc = id, down
             show(true)
-        end, "ledger characters sort"),
-        onClick = ns.Guard(function(_, row, _, button)
-            if button ~= "RightButton" then LP.Set({ view = "list", char = row.c.charKey, search = "" }) end
-        end, "ledger characters click"),
-        onEnter = ns.Guard(rowTip, "ledger characters tooltip"),
-        onLeave = ns.Guard(Kit.HideTip, "ledger characters tooltip"),
+        end, "sort"),
+        onClick = guard(function(b, row, _, button)
+            if button == "RightButton" then return rowMenu(b, row.c) end
+            openEntries(row.c)
+        end, "click"),
+        onEnter = guard(rowTip, "tooltip"),
+        onLeave = guard(Kit.HideTip, "tooltip"),
     })
     V.total = Kit.TotalLine(host, makeRow)
-    V.empty = API.Text(V.table.view, "body", "CENTER")
-    V.empty:SetPoint("LEFT", V.table.view, "LEFT", 60, 0)
-    V.empty:SetPoint("RIGHT", V.table.view, "RIGHT", -60, 0)
-    V.empty:SetText("No characters here yet.")
+    V.total:EnableMouse(true)
+    Kit.AddTip(V.total, function() return V.between and "Total" end, function() return V.between end, "ledger characters total")
+    V.empty = Kit.EmptyNote(V.table)
+    V.alone = Kit.NoteCard(host)
+    V.alone:SetPoint("TOPLEFT", V.table.view, "TOPLEFT", 0, -ROW_H - 6)
 end
 
 local function fill(host, s)
     V.picked = s.char
     local chars, labels = Kit.Chars(), {}
     for _, c in ipairs(chars) do labels[c.charKey] = c.label end
-    local sum = { total = true, label = "Total", gold = 0, inn = 0, out = 0, net = 0, seen = "" }
-    local named, seen = Kit.Wide("Total", "body"), 0
+    local range, room = LP.Range(), Kit.Size(host) - 2 * LP.EDGE
+    -- Not the sum of the rows: gold between them counts for each, and not for all together.
+    local all = Ledger.Totals(nil, range, LP.Filter())
+    local sum = { total = true, label = "Total", gold = 0, inn = all.inn, out = all.out, net = all.net, seen = "" }
+    local named, seen, inn, out = Kit.Wide("Total", "body"), 0, 0, 0
+    local most = { inn = all.inn, out = all.out }
     V.rows = {}
-    for i, c in ipairs(Ledger.PerChar(LP.Range(), LP.Filter())) do
+    for i, c in ipairs(Ledger.PerChar(range, LP.Filter())) do
         c.label = (labels[c.charKey] or c.name) .. (c.isMe and " (you)" or "")
-        c.seen = c.isMe and "Now" or c.lastSeen and Maths.When(c.lastSeen) or "-"
+        c.seen = c.isMe and "Now" or c.lastSeen and Maths.Ago(c.lastSeen) or "-"
         named, seen = math.max(named, Kit.Wide(c.label, "body")), math.max(seen, Kit.Wide(c.seen))
-        sum.gold, sum.inn, sum.out = sum.gold + (c.gold or 0), sum.inn + c.inn, sum.out + c.out
+        sum.gold, inn, out = sum.gold + (c.gold or 0), inn + c.inn, out + c.out
+        most.inn, most.out = math.max(most.inn, c.inn), math.max(most.out, c.out)
         V.rows[i] = { kind = "line", c = c, nr = i }
     end
-    sum.net = sum.inn - sum.out
-    V.why = #V.rows == 1 and Kit.OnlyOne(chars) or nil
-    local room = Kit.Size(host) - 2 * EDGE
-    money = Kit.GoldCols(COLS, { gold = sum.gold, inn = sum.inn, out = sum.out, net = math.max(sum.inn, sum.out) },
-        { name = named, seen = seen }, room - D.EDGE_ROOM)
+    -- Gold on its way is spent already and not earned yet, so either side can differ.
+    V.between = (inn ~= sum.inn or out ~= sum.out)
+        and "Gold you mailed from one to the other counts for each of them, but not in the total." or nil
+    money = Kit.GoldCols(COLS, { gold = sum.gold, inn = most.inn, out = most.out, net = math.max(most.inn, most.out) },
+        { name = named, seen = seen }, room)
     show()
+    local alone = #V.rows == 1
+    V.alone:SetShown(alone)
+    if alone then
+        V.alone:SetWidth(room)
+        V.alone:Set("Your other characters show up here once you've logged in on each of them with Coffers on.")
+    end
     local any = #V.rows > 0
-    V.total:SetShown(any)
-    V.total.rule:SetShown(any)
-    if any then fillLine(V.total, sum, V.table.head:Layout(room)) end
+    V.total.SetOn(any)
+    if any then fillLine(V.total, sum, Kit.LedgerCols(V.table, host)) end
     V.empty:SetShown(not any)
-    ink(V.empty, "LABEL")
+    if not any then
+        V.empty:SetText("No characters here yet.")
+        ink(V.empty, "LABEL")
+    end
 end
 
 LP.AddView("chars", {
     text = "Characters", tip = "Each of your characters on one line.",
-    build = build, fill = fill,
+    build = build, fill = fill, filter = "only", days = true,
     words = function()
         local n = #V.rows
-        return n == 1 and "1 character" or Kit.Count(n) .. " characters",
-            "Always every character on this auction house. The gold you earned and spent follows what's picked above."
+        return n == 1 and "1 character" or Kit.Count(n) .. " characters", { "Every character on this auction house.",
+            LP.State().only and "Earned, spent and net are only of what's picked above." or nil }
     end,
+    hint = function() return #V.rows > 1 and "Click a character to see only their gold" or nil end,
 })

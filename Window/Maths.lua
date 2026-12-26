@@ -1,7 +1,7 @@
 -- EmberSoul Coffers: the numbers behind the window's pages (GPL-3.0, see Core.lua).
 --
 -- No frames in here. Everything is read from the engines (Ledger, Prices, Recipes,
--- Cost, Auctions, Mail) and nothing is saved. Gold is in copper, whole numbers. Days
+-- Cost) and nothing is saved. Gold is in copper, whole numbers. Days
 -- are the player's own calendar days (Data.Day). days nil: all time. charKey nil:
 -- every character on this market.
 --
@@ -14,7 +14,8 @@
 --       every source, also those past the limit. all: Travel and Training are there without
 --       spending too (value 0, text "none yet"). Fits Charts.HBars as it is.
 --   Maths.Days(charKey, days) -> n   the days of a range the ledger really covers, 1 or more
---   Maths.Average(charKey, days) -> copper a day, n   net gold over those n days
+--   Maths.Average(charKey, days) -> copper a day, n   net gold over those n days,
+--       without what changed while Coffers was off and what went between your own characters
 --   Maths.Sales(days, limit) -> { { itemID, name, qty, copper }, ... }   best first
 --   Maths.SalesOf(itemID, days) -> qty, copper
 --       What auction sales paid: the gold in the letters, so after the cut, with the
@@ -30,7 +31,8 @@
 --   Maths.Weekdays(itemID) -> { { name, short, pct | nil } x7 }, text | nil, why
 --       Monday first. pct: dearer (+) or cheaper (-) than that week's average, from
 --       the days the price was seen on. Without
---       enough prices every pct and text are nil, and why says what is missing.
+--       enough prices every pct and text are nil, and why says what is missing. With a clear
+--       pattern the numbers (1-7) of the cheapest and the dearest day come 4th and 5th.
 --   Maths.You(itemID) -> { own, bags, bank, alts, soldQty, soldCopper, paid }   sold: 30 days
 --   Maths.Looked(itemID)             remembers an item for Recent, this session only
 --   Maths.Recent(limit) -> { itemID, ... }   looked at, then from the ledger, newest first
@@ -38,29 +40,37 @@
 --       some frames later: names that start with the text first. An item number or link
 --       finds that item. Only names the game already has are found. A new call cancels the
 --       one before. Without a text onDone(nil, "short") runs at once.
--- BEST MOVES
---   Maths.Moves() -> { craft, deal, undercut, mail }, each { state = "ok" | "none" | "wait", title, line }
---       craft: also itemID, icon, recipeID, charKey, isMe, profit, perDay
---       deal: also itemID, icon, quality, low, usual, pct, perDay
---       undercut: also count (your auctions, as last checked at the auction house)
---       mail: also copper, letters, seenAt
---   Maths.WatchMoves(on)             craft and deal are worked out only while on
+-- WORTH BUYING, WORTH MAKING
+--   Maths.Deals(n | nil) -> { { itemID, name, icon, quality, low, usual, pct, perDay, listed | nil,
+--       seenAt, score }, ... }, state      best first. Under your Deal price, seen in the last
+--       day and selling every day; weapons and armor are left out, as their versions share one
+--       price. score: what one saves times how many sell. state: "wait" (still looking), "ok",
+--       "none", "early" (no item has enough days of prices yet)
+--   Maths.Crafts(n | nil) -> rows as MakeRows has them, state, why    best first: a profit, sales
+--       and no running cooldown. state: "wait", "ok", "none", "early" with why = "recipes" (none
+--       saved), "prices" (no recipe has all its prices) or "days" (too few days of prices)
+--   Maths.WatchMoves(on, who)        deals and crafts are worked out only while someone looks.
+--       who: a word for the one who does
 --   Signal MovesChanged()
 -- WHAT TO MAKE
---   Maths.MakeRows(opts, sortID, desc) -> rows, state, done, total
---       opts = { char, line, profit, now, busy, fresh }. fresh: a recipeID whose figures are
+--   Maths.MakeRows(opts, sortID, desc) -> rows, state, done, total, hidden
+--       opts = { char, line, losses, now, busy, fresh }. losses: recipes that would lose
+--       money are left out, and hidden is how many. fresh: a recipeID whose figures are
 --       worked out again right now, the others keep those of the last round. state: "wait" (first time, rows has what is
 --       worked out so far), "ready", "none" (no saved recipes for this character and
 --       profession). done of total: recipes worked out.
 --       row = { recipeID, charKey, who, name, icon, line, prof, itemID, quality, yield, cost,
 --               sell, cut, profit, margin, perDay, score, canMake, estimated, cdLeft, note,
---               noteRole, why, enchant }
+--               noteRole, noteShort, why, enchant, have, listed }
 --       One row a recipe. cost, sell, cut and profit are for ONE item: sell - cut - cost =
 --       profit. score = profit * perDay. who = { { charKey, name, isMe, canMake, cdLeft }, ... },
 --       you first. charKey, canMake, cdLeft and note are of the first one who can make it now,
 --       else the first without a cooldown, else the first. why: text for a row without a profit.
---       sortID: name, cost, sell, profit, margin, perDay; nil: best first. Rows without the
---       value come last either way.
+--       noteShort: the note for the list ("Skill-up" for "Skill-up chance").
+--       have: how many of the product you own, listed: how many you have up, both on every
+--       character here. why and have are worked out when they are read.
+--       sortID: name, cost, sell, profit, margin, perDay; nil: best first. Rows without a
+--       profit come last either way, before them those without the value.
 --   Maths.MakeChars() -> { { charKey, name, isMe }, ... }   those with saved recipes
 --   Maths.MakeLines(charKey) -> { { line, name, icon }, ... }
 --   Signal MakeChanged(): call MakeRows again. It also starts the work, so nothing runs
@@ -72,12 +82,11 @@ if ns.idle then return end
 ns.Maths = ns.Maths or {}
 local Maths, Data, D = ns.Maths, ns.Data, ns.D
 local Ledger, Prices, Recipes, Cost = ns.Ledger, ns.Prices, ns.Recipes, ns.Cost
-local Inv, Shopping, Auctions, Mail = ns.Inv, ns.Shopping, ns.Auctions, ns.Mail
+local Inv, Shopping, Rules = ns.Inv, ns.Shopping, ns.Rules
 
 local floor, max, min = math.floor, math.max, math.min
 
 local DAY = 86400
-local SEP = "  \194\183  "
 local SALE_DAYS = 30            -- behind the You line
 local RANGE_DAYS = 30           -- behind lo, hi and the swings
 local SWING_MIN_DAYS = 5
@@ -91,6 +100,8 @@ local DEAL_FRESH = DAY          -- a deal's price is at most this old
 local DEAL_MIN_PER_DAY = 1
 local DEAL_MAX_PER_DAY = 20     -- more sales a day than this don't make a deal better
 local DEAL_GAP = 10             -- seconds between two walks over the prices
+local DEAL_KEEP = 40            -- the best ones kept, as some are gone by the time they are asked for
+local NO_DEAL = { [Enum.ItemClass.Weapon] = true, [Enum.ItemClass.Armor] = true }   -- Rules.CategoryOf
 local MAKE_PER_FRAME = 15
 local MAKE_GAP = 5              -- seconds between two rounds over the recipes
 local MAKE_TELL = 0.5           -- seconds between two signals during the first round
@@ -190,9 +201,17 @@ function Maths.Days(charKey, days)
     return max(1, covered)
 end
 
+local NOT_EARNED = { "notSeen", "mailOwn" }   -- says nothing about how gold comes in
+
 function Maths.Average(charKey, days)
     local n = Maths.Days(charKey, days)
-    return round(Ledger.Totals(charKey, days).net / n), n
+    local t = Ledger.Totals(charKey, days)
+    local net = t.net
+    for _, key in ipairs(NOT_EARNED) do
+        local s = t.bySource[key]
+        if s then net = net - ((num(s.inn) or 0) - (num(s.out) or 0)) end
+    end
+    return round(net / n), n
 end
 
 -- Sales by item, kept until the ledger changes: [days or 0] = { [itemID] = { qty, copper } }.
@@ -372,7 +391,7 @@ function Maths.Weekdays(itemID)
     local apart = pct[dear] - pct[cheap]
     if apart < 3 then return out, "No clear weekly pattern: the price is about the same every day." end
     return out, string.format("Usually cheapest on %s and most expensive on %s, about %d%% apart.",
-        WEEK[cheap][1], WEEK[dear][1], round(apart))
+        WEEK[cheap][1], WEEK[dear][1], round(apart)), nil, cheap, dear
 end
 
 function Maths.You(itemID)
@@ -487,7 +506,7 @@ end
 local shown, building
 local stale = true        -- something changed since the last round began
 local finishedAt, toldAt = 0, 0
-local watching = false    -- WatchMoves
+local watching, viewers = false, {}   -- WatchMoves; viewers: [who] = true
 local movesSoon, wantRound   -- set below
 local cut                 -- the auction house's share the last round began with
 
@@ -587,6 +606,7 @@ local function pickMaker(e, only)
     return can or free or first
 end
 
+-- -> the words, their color's role, shorter words for a list | nil when they are short
 local function noteOf(w)
     if w.left then
         if w.left > 0 then return "Cooldown in " .. leftText(w.left), "WARN" end
@@ -596,7 +616,7 @@ local function noteOf(w)
     if not d then return nil end
     if d >= 3 then return "No skill-up", "LABEL" end
     if d == 2 then return "Easy", "LABEL" end
-    return "Skill-up chance", "GOOD"
+    return "Skill-up chance", "GOOD", "Skill-up"
 end
 
 local function whyNoProfit(info)
@@ -616,26 +636,65 @@ local function whyNoProfit(info)
 end
 
 -- A row's why is only put into words when it is read: names the game doesn't have yet
--- are asked for then, and a list can have hundreds of such rows.
+-- are asked for then, and a list can have hundreds of such rows. What you own is counted
+-- then too.
 local infoOf = setmetatable({}, { __mode = "k" })   -- row -> its cost figures
 local ROW = { __index = function(row, key)
-    if key ~= "why" or row.profit then return nil end
-    local text = whyNoProfit(infoOf[row])
-    rawset(row, "why", text)
-    return text
+    local value
+    if key == "why" and not row.profit then
+        value = whyNoProfit(infoOf[row])
+    elseif key == "have" then
+        value = row.itemID and Inv.GetOwned(row.itemID) or 0
+    else
+        return nil
+    end
+    rawset(row, key, value)
+    return value
 end }
 
-local function makeRow(e, w)
+-- What every character on this market has up -> { [itemID] = the lowest price asked for one },
+-- { [itemID] = how many }.
+local function ownAuctions()
+    local asks, up, now = {}, {}, time()
+    for _, e in ipairs(Data.CharsOnMarket()) do
+        local a = e.c and e.c.auctions
+        for _, r in ipairs(type(a) == "table" and type(a.list) == "table" and a.list or {}) do
+            if type(r) == "table" and r.status == "active" and r.itemID and not (num(r.endsAt) and r.endsAt <= now) then
+                local each = num(r.buyout)
+                if each and each > 0 then asks[r.itemID] = min(asks[r.itemID] or each, each) end
+                up[r.itemID] = (up[r.itemID] or 0) + (num(r.qty) or 0)
+            end
+        end
+    end
+    return asks, up
+end
+
+-- The name this one saved, else any other character's, else that of the spell.
+local function recipeName(e, w)
+    return w.row.name or Recipes.Name(e.recipeID) or "Recipe " .. e.recipeID
+end
+
+-- only: the character asked for, up: ownAuctions().
+local function makeRow(e, w, only, up)
     local info, saved = w.info, w.row
     local row = setmetatable({
         recipeID = e.recipeID, charKey = w.charKey, line = e.line, prof = e.prof,
-        name = saved.name or ("Recipe " .. e.recipeID), icon = saved.icon, enchant = saved.enchant and true or false,
-        canMake = w.can, cdLeft = w.left, yield = 1,
+        name = recipeName(e, w), icon = saved.icon, enchant = saved.enchant and true or false,
+        canMake = w.can, cdLeft = w.left, yield = 1, listed = 0, who = {},
     }, ROW)
-    row.note, row.noteRole = noteOf(w)
+    for _, o in ipairs(e.who) do
+        if not only or o.charKey == only then
+            row.who[#row.who + 1] = { charKey = o.charKey, name = o.name, isMe = o.isMe, canMake = o.can, cdLeft = o.left }
+        end
+    end
+    row.note, row.noteRole, row.noteShort = noteOf(w)
+    row.noteShort = row.noteShort or row.note
     if not info then return row end
     infoOf[row] = info
     row.itemID, row.perDay, row.margin, row.estimated = info.out, num(info.perDay), num(info.margin), info.estimated
+    if row.itemID then
+        row.quality, row.listed = num(C_Item.GetItemQualityByID(row.itemID)), up[row.itemID] or 0
+    end
     row.yield = num(info.yield) or 1
     -- One craft can make several; everything here is for one of them.
     local function one(v) return v and round(v / row.yield) or nil end
@@ -649,11 +708,12 @@ end
 
 local SORTS = { name = true, cost = true, sell = true, profit = true, margin = true, perDay = true }
 
--- Rows without the value last, then by it, then by name.
+-- Rows without a profit last, before them those without the value, then by it, then by name.
 local function sortRows(rows, id, desc)
     local best = not SORTS[id]
     if best then id, desc = "score", true end
     table.sort(rows, function(a, b)
+        if (a.profit ~= nil) ~= (b.profit ~= nil) then return a.profit ~= nil end
         local va, vb = a[id], b[id]
         if best and va == nil and vb == nil then va, vb = a.profit, b.profit end
         if va ~= vb then
@@ -674,31 +734,25 @@ function Maths.MakeRows(opts, sortID, desc)
     if not from then return {}, "wait", 0, 0 end
     local e = opts.fresh and from.recipes[opts.fresh]
     for _, w in ipairs(e and e.who or {}) do w.info = Cost.Recipe(w.charKey, opts.fresh) or w.info end
-    local rows, any = {}, false
+    local rows, any, hidden = {}, false, 0
+    local _, up = ownAuctions()
     for _, e in pairs(from.recipes) do
         local w = (not opts.line or e.line == opts.line) and pickMaker(e, opts.char)
         if w then
             any = true
             local profit, perDay = w.info and w.info.profit, w.info and w.info.perDay
-            if (not opts.profit or (profit and profit > 0))
-                    and (not opts.now or ((w.can or 0) >= 1 and (w.left or 0) <= 0))
-                    and (not opts.busy or (perDay and perDay >= BUSY_PER_DAY)) then
-                local row = makeRow(e, w)
-                row.quality = row.itemID and num(C_Item.GetItemQualityByID(row.itemID)) or nil
-                row.who = {}
-                for _, o in ipairs(e.who) do
-                    if not opts.char or o.charKey == opts.char then
-                        row.who[#row.who + 1] = { charKey = o.charKey, name = o.name, isMe = o.isMe, canMake = o.can,
-                                                  cdLeft = o.left }
-                    end
+            if (not opts.now or ((w.can or 0) >= 1 and (w.left or 0) <= 0)) and (not opts.busy or (perDay and perDay >= BUSY_PER_DAY)) then
+                if opts.losses and profit and profit < 0 then
+                    hidden = hidden + 1
+                else
+                    rows[#rows + 1] = makeRow(e, w, opts.char, up)
                 end
-                rows[#rows + 1] = row
             end
         end
     end
     sortRows(rows, sortID, desc)
     local state = not shown and building.total > 0 and "wait" or any and "ready" or "none"
-    return rows, state, from.done, from.total
+    return rows, state, from.done, from.total, hidden
 end
 
 function Maths.MakeChars()
@@ -732,65 +786,73 @@ function Maths.MakeLines(charKey)
 end
 
 ---------------------------------------------------------------------------
--- Best moves
+-- Worth making
 ---------------------------------------------------------------------------
 
 movesSoon = function()
     ns.Debounce("coffers moves", 0.3, function() ns.Fire("MovesChanged") end, "best moves")
 end
 
-local NOTHING = "Nothing right now"
-
-local function craftMove()
-    if not shown then return { state = "wait", title = "Working out craft profits", line = "One moment" } end
-    local best, bestScore, bestBy
+function Maths.Crafts(n)
+    if not shown then return {}, "wait" end
+    local found, any, priced, sells = {}, false, false, false
     for id, e in pairs(shown.recipes) do
         local w = pickMaker(e)
         local info = w and w.info
-        if info and info.profit and info.profit > 0 and (info.perDay or 0) > 0 and (w.left or 0) <= 0 then
-            local score = info.profit / info.yield * info.perDay
-            if not best or score > bestScore or (score == bestScore and id < best.recipeID) then
-                best, bestScore, bestBy = e, score, w
+        any = true
+        if info and info.profit then
+            local perDay = num(info.perDay)
+            priced, sells = true, sells or perDay ~= nil
+            if info.profit > 0 and (perDay or 0) > 0 and (w.left or 0) <= 0 then
+                found[#found + 1] = { e = e, w = w, id = id, score = info.profit / (num(info.yield) or 1) * perDay }
             end
         end
     end
-    if not best then return { state = "none", title = "Profitable craft", line = NOTHING } end
-    local row = makeRow(best, bestBy)
-    local line = D.Money(row.profit) .. " profit each" .. SEP .. "sells ~" .. row.perDay .. " a day"
-    if not bestBy.isMe then line = line .. SEP .. "on " .. bestBy.name end
-    return { state = "ok", title = "Craft " .. row.name, line = line, itemID = row.itemID, icon = row.icon,
-             recipeID = row.recipeID, charKey = bestBy.charKey, isMe = bestBy.isMe, profit = row.profit, perDay = row.perDay }
-end
-
-local deals = { stale = true }   -- { best, at = when the last walk ended, handle, timer, stale }
-
--- [itemID] = the lowest price you and your other characters ask for one.
-local function ownAsks()
-    local out, now = {}, time()
-    for _, e in ipairs(Data.CharsOnMarket()) do
-        local a = e.c and e.c.auctions
-        for _, r in ipairs(type(a) == "table" and type(a.list) == "table" and a.list or {}) do
-            local each = type(r) == "table" and r.status == "active" and num(r.buyout)
-            if each and each > 0 and r.itemID and not (num(r.endsAt) and r.endsAt <= now) then
-                out[r.itemID] = min(out[r.itemID] or each, each)
-            end
-        end
+    if #found == 0 then
+        local why = not any and "recipes" or not priced and "prices" or not sells and "days" or nil
+        return {}, why and "early" or "none", why
     end
-    return out
+    table.sort(found, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return a.id < b.id
+    end)
+    local rows = {}
+    local _, up = ownAuctions()
+    for i = 1, min(n or #found, #found) do rows[i] = makeRow(found[i].e, found[i].w, nil, up) end
+    return rows, "ok"
 end
 
--- What buying this item now would be worth, or nil when it isn't a deal. asks: ownAsks().
-local function dealOf(itemID, asks)
+---------------------------------------------------------------------------
+-- Worth buying
+---------------------------------------------------------------------------
+
+-- { list = the best of the last walk, known = some item has sales a day, share, at = when the walk
+-- ended, handle, timer, stale }
+local deals = { stale = true }
+
+-- Percent of the usual price below which something is a deal: DaylightUI's own setting.
+local function dealShare()
+    return D.DealShare and num(D.DealShare()) or num(ns.Opt("ah.deals")) or 70
+end
+
+-- What buying this item now would be worth, or nil when it isn't a deal. asks: ownAuctions().
+local function dealOf(itemID, asks, share)
     local low, seenAt = Prices.GetLowest(itemID)
     if not low or low <= 0 or not seenAt or time() - seenAt > DEAL_FRESH then return nil end
-    if Prices.GetListed(itemID) == 0 then return nil end   -- nobody sells it any more
+    local listed = num((Prices.GetListed(itemID)))
+    if listed == 0 then return nil end   -- nobody sells it any more
     if asks[itemID] and asks[itemID] <= low then return nil end   -- the cheapest is your own
     local usual = Prices.GetUsual(itemID)
-    if not usual or usual <= 0 or low * 100 > usual * (num(ns.Opt("ah.deals")) or 70) then return nil end
+    if not usual or usual <= 0 or low * 100 > usual * share then return nil end
     local perDay = Prices.GetPerDay(itemID)
-    if not perDay or perDay < DEAL_MIN_PER_DAY then return nil end
-    return { itemID = itemID, low = low, usual = usual, perDay = perDay,
-             score = (usual - low) * min(perDay, DEAL_MAX_PER_DAY) }
+    if not perDay or perDay < DEAL_MIN_PER_DAY or NO_DEAL[Rules.CategoryOf(itemID)] then return nil end
+    return { itemID = itemID, low = low, usual = usual, perDay = perDay, listed = listed, seenAt = seenAt,
+             pct = round(low * 100 / usual), score = (usual - low) * min(perDay, DEAL_MAX_PER_DAY) }
+end
+
+local function bestFirst(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return a.itemID < b.itemID
 end
 
 local dealsSoon
@@ -799,14 +861,16 @@ local function findDeals()
     if deals.handle or not Data.MarketKey() then return end
     local m = Data.Market(false)   -- nil until the first price is saved
     deals.stale = false
-    local best
-    local asks = ownAsks()
+    local list, known = {}, false
+    local asks, share = ownAuctions(), dealShare()
     deals.handle = ns.SpreadPairs(m and m.items or {}, DEAL_PER_FRAME, function(itemID)
-        local d = dealOf(itemID, asks)
-        if d and (not best or d.score > best.score or (d.score == best.score and itemID < best.itemID)) then best = d end
+        known = known or Prices.GetPerDay(itemID) ~= nil
+        list[#list + 1] = dealOf(itemID, asks, share)
     end, function()
         deals.handle = nil
-        deals.best, deals.at = best, GetTime()
+        table.sort(list, bestFirst)
+        for i = #list, DEAL_KEEP + 1, -1 do list[i] = nil end
+        deals.list, deals.known, deals.share, deals.at = list, known, share, GetTime()
         movesSoon()
         if deals.stale then dealsSoon() end
     end, "buy deals")
@@ -834,46 +898,26 @@ local function stopDeals()
     end
 end
 
-local function dealMove()
-    if not deals.at then return { state = "wait", title = "Looking for buy deals", line = "Checking prices" } end
-    local b = deals.best and dealOf(deals.best.itemID, ownAsks())   -- it may be gone since
-    if not b then return { state = "none", title = "Buy deal", line = NOTHING } end
-    local name, icon, quality = Shopping.ItemInfo(b.itemID)
-    local pct = round(b.low * 100 / b.usual)
-    return { state = "ok", title = "Buy " .. name .. " at " .. pct .. "% of usual",
-             line = D.Money(b.low) .. " each" .. SEP .. "usual " .. D.Money(b.usual) .. SEP .. "~" .. b.perDay .. " a day",
-             itemID = b.itemID, icon = icon, quality = quality, low = b.low, usual = b.usual, pct = pct, perDay = b.perDay }
-end
-
-local function undercutMove()
-    local n = Auctions.GetCounts().undercut
-    if n <= 0 then return { state = "none", title = "Undercut auctions", line = NOTHING, count = 0 } end
-    return { state = "ok", title = plural(n, "auction undercut", "auctions undercut"),
-             line = "Someone is selling for less than you", count = n }
-end
-
-local function mailMove()
-    local copper, letters, seenAt = Mail.TotalWaiting()
-    if copper <= 0 and letters <= 0 then return { state = "none", title = "Mail waiting", line = NOTHING } end
-    local on = 0
-    for _, c in ipairs(Data.CharsOnMarket()) do
-        local gold, n = Mail.Waiting(c.charKey)
-        if (gold or 0) > 0 or (n or 0) > 0 then on = on + 1 end
+function Maths.Deals(n)
+    if not deals.at then return {}, "wait" end
+    local out, asks, share = {}, ownAuctions(), dealShare()
+    if share ~= deals.share then dealsSoon() end
+    for _, d in ipairs(deals.list) do
+        if n and #out >= n then break end
+        out[#out + 1] = dealOf(d.itemID, asks, share)   -- it may be gone since
     end
-    local count = plural(letters, "letter", "letters")
-    local line = copper > 0 and count or ""
-    if on > 1 then line = line .. (line ~= "" and " " or "") .. "on " .. on .. " characters" end
-    if seenAt then line = line .. (line ~= "" and SEP or "") .. "seen " .. Maths.Ago(seenAt) end
-    return { state = "ok", title = copper > 0 and (D.Money(copper) .. " waiting in the mail") or (count .. " waiting"),
-             line = line, copper = copper, letters = letters, seenAt = seenAt }
+    table.sort(out, bestFirst)
+    for _, d in ipairs(out) do d.name, d.icon, d.quality = Shopping.ItemInfo(d.itemID) end
+    return out, #out > 0 and "ok" or deals.known and "none" or "early"
 end
 
-function Maths.Moves()
-    return { craft = craftMove(), deal = dealMove(), undercut = undercutMove(), mail = mailMove() }
-end
+---------------------------------------------------------------------------
+-- While someone looks
+---------------------------------------------------------------------------
 
-function Maths.WatchMoves(on)
-    on = on and true or false
+function Maths.WatchMoves(on, who)
+    viewers[who or "moves"] = on and true or nil
+    on = next(viewers) ~= nil
     if watching == on then return end
     watching = on
     if not on then return stopDeals() end
@@ -888,7 +932,7 @@ ns.Listen("SettingsChanged", function(path)
 end, "buy deals setting")
 ns.Listen("MarketChanged", function()
     stopDeals()
-    deals.best, deals.at = nil, nil
+    deals.list, deals.at = nil, nil
     dealsSoon()
 end, "buy deals market")
 
@@ -908,6 +952,8 @@ ns.Probe.Register("maths", function(add)
     local r = shown or building
     add("what to make: %s, %d of %d recipes, changed since: %s", shown and "ready" or building and "working" or "not asked for",
         r and r.done or 0, r and r.total or 0, tostring(stale))
-    add("moves watched: %s, last look for deals: %s, found: %s", tostring(watching),
-        deals.at and string.format("%d s ago", GetTime() - deals.at) or "never", tostring(deals.best and deals.best.itemID))
+    local by = {}
+    for who in pairs(viewers) do by[#by + 1] = who end
+    add("moves watched by: %s; last look for deals: %s, found: %s, under %d%%", #by > 0 and table.concat(by, ", ") or "nobody",
+        deals.at and string.format("%d s ago", GetTime() - deals.at) or "never", tostring(deals.list and #deals.list), dealShare())
 end)

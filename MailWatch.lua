@@ -48,7 +48,8 @@ local ahSenders = {}       -- who auction letters came from this session
 local lastTake             -- { tag, at, letter }
 local lastTook             -- the auction letter taken last
 local sending              -- { tag, confirm }: a letter on its way out
-local postage              -- the price of the letter being written
+local postage              -- the postage of the letter being written, without its gold
+local attached             -- the gold last put on it
 local tagCount = 0
 local lastInvoice, lastBooked   -- for the probe
 
@@ -375,15 +376,32 @@ end
 -- Sending: gold and postage leave together
 ---------------------------------------------------------------------------
 
+-- The gold on the letter, also when the game has already cleared it.
+local function goldOn()
+    local gold = coins((call("GetSendMailMoney")))
+    return gold > 0 and gold or attached or 0
+end
+
+-- The game's price of a letter is its postage plus the gold on it. 0 = not known.
+local function postageOf(gold)
+    local price = coins((call("GetSendMailPrice")))
+    return price > gold and price - gold or price
+end
+
 ns.On("MAIL_SEND_INFO_UPDATE", function()
-    postage = num((call("GetSendMailPrice"))) or postage
+    local price = postageOf(goldOn())
+    if price > 0 then postage = price end
 end, "mail postage")
+
+if type(SetSendMailMoney) == "function" then
+    ns.HookSecure(nil, "SetSendMailMoney", function(copper) attached = coins(copper) end, "mail gold attached")
+end
 
 if type(SendMail) == "function" then
     ns.HookSecure(nil, "SendMail", function(to)
-        local price = coins((call("GetSendMailPrice")))
+        local gold = coins((call("GetSendMailCOD"))) == 0 and goldOn() or 0
+        local price = postageOf(gold)
         if price == 0 then price = coins(postage) end
-        local gold = coins((call("GetSendMailCOD"))) == 0 and coins((call("GetSendMailMoney"))) or 0
         local tag = newTag("send")
         sending = { tag = tag }
         lastBooked = string.format("sent %d, postage %d", gold, price)
@@ -396,7 +414,7 @@ end
 
 ns.On("MAIL_SEND_SUCCESS", function()
     if sending then Ledger.Retime(sending.tag, TAKE_TTL) end
-    sending, postage = nil, nil
+    sending, postage, attached = nil, nil, nil
 end, "mail sent")
 
 ---------------------------------------------------------------------------

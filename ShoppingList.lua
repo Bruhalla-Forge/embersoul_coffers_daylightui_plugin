@@ -63,7 +63,9 @@
 --   Shopping.Materials(recipeID, charKey | nil, count) -> { { itemID, ids, need, have, coming,
 --       missing, unit, cost, source ... as in a row }, ... } | nil, info
 --       have: all that counts, also past the need.
---   Shopping.Missing(recipeID, charKey | nil, count) -> materials short, copper, unpriced | nil
+--   Shopping.Missing(recipeID, charKey | nil, count, units) -> materials short, copper, unpriced
+--       | nil. units, optional: { [a material's first itemID] = copper for one }, used before
+--       the list's own prices.
 --   Shopping.Price(itemID) -> copper | nil, source, age     Shopping.ItemInfo(itemID) -> name, icon, quality
 --   Shopping.CopyText() -> text     Shopping.Bought(itemID, qty)
 --   Shopping.SearchAll(onProgress(done, total, finished)) -> ok, why
@@ -960,14 +962,16 @@ function Shopping.Materials(recipeID, charKey, count)
     return out, about
 end
 
-function Shopping.Missing(recipeID, charKey, count)
+function Shopping.Missing(recipeID, charKey, count, units)
     local rows = Shopping.Materials(recipeID, charKey, count)
     if not rows then return nil end
     local n, copper, unpriced = 0, 0, 0
     for _, r in ipairs(rows) do
         if r.missing > 0 then
             n = n + 1
-            if r.cost then copper = copper + r.cost else unpriced = unpriced + 1 end
+            local unit = units and units[r.ids[1]]
+            local cost = unit and floor(unit * r.missing) or r.cost
+            if cost then copper = copper + cost else unpriced = unpriced + 1 end
         end
     end
     return n, copper, unpriced

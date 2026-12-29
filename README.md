@@ -8,7 +8,7 @@ A World of Warcraft addon for **WoW: Forever** (client 1.60.1, Interface 16001).
 
 It needs **DaylightUI 3.0.5 or newer** and does nothing without it. DaylightUI is made by a different author. This plugin is by **ExGadris**.
 
-This page describes version 0.4.0.
+This page describes version 0.5.0.
 
 ## What it does
 
@@ -55,6 +55,8 @@ The Buy tab also gets a **Deals only** switch. It uses DaylightUI's own Deal pri
 | **Shopping** | The same shopping list, wherever you are |
 
 **What to do now** lists undercut auctions, expired ones to repost, auctions ending soon, auctions that ended on any of your characters, waiting mail, an old full scan, the best craft and the best deal. **Choose what shows** has a switch for each, and lets you set how far ahead "ending soon" looks and when prices count as old.
+
+**What to make** goes by the newest prices, the ones DaylightUI's profession window uses, or by usual prices. The choice is in the options, under Professions.
 
 ### The ledger
 

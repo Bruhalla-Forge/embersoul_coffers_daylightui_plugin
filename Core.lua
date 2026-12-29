@@ -62,7 +62,7 @@ ns.DEFAULTS = {
     pane = { on = true, folded = false },
     ledger = { on = true, group = true, least = 0 },   -- group: loot of one hour and zone on one line; least: hide smaller amounts, in copper
     open = { minimap = true, auction = true, bags = true, angle = 215 },   -- ways to open the window; angle: the minimap button's place
-    make = { losses = true, now = false, busy = false },   -- filters on the What to make page; losses: hide what loses money
+    make = { losses = true, now = false, busy = false, prices = "newest" },   -- filters on the What to make page; losses: hide what loses money; prices: "newest" (as DaylightUI's profession window) | "usual"
     view = { days = 14, ledger = "list", by = "day", prices = 30 },   -- days: the range Overview and Ledger share, 0 for all time
     todo = { undercut = true, expired = true, ending = true, ended = true, mail = true, scan = true, craft = true, deal = true,
              hours = 1, age = 2, unit = "days" },   -- what shows under "What to do now"; hours: ending soon; age and unit: old prices

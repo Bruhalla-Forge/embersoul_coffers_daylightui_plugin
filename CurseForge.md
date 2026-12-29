@@ -76,6 +76,7 @@ Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail an
 - Pick a recipe for the full breakdown: who can make it, each material and its price, what's missing, and the auction house cut, for one or for as many as you want to make.
 - It also shows how many you already have and have listed, so you don't craft more of what isn't selling.
 - Recipes that would lose money are hidden until you ask for them. You can also filter by profession, by character, by what you can craft now, or by what sells at least 10 a day.
+- In the options, under Professions, choose which prices profit goes by: the newest ones, as DaylightUI's profession window uses, or the usual price.
 - Put the materials on your shopping list right from there.
 
 ### Shopping list

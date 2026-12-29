@@ -273,6 +273,13 @@
 --   D.CraftPane(width) -> frame | nil. The same frame each call. Docked to the profession
 --       window, with its look, shown and hidden with it. Don't parent, anchor or show it.
 --       Their craft events come from ns.me.On("CraftShown", ...) and its like.
+--   D.CraftSource() -> something that names where their profession window's prices come from,
+--       their auction house or Auctionator, as the player picked there | nil: there are none.
+--   D.CraftPrice(itemID) -> copper | nil, seconds | nil. What that window takes one to cost at
+--       the auction house: the lowest price at the last look while that is under 12 hours ago,
+--       else the usual price. seconds: how long until it changes over from one to the other.
+--   D.CraftVendor(itemID) -> copper | nil, what a vendor sells one for, as that window has it
+--   D.OnCraftPrices(fn, where)   after any of these changed
 --   D.OpenProfession(skillLineID) -> ok, why   opens that profession of this character. Only
 --       straight from a click or key, a fight included. nil: this game has no way to.
 --       UNVERIFIED (Topen): that the game takes the click on a button of ours.
@@ -2327,6 +2334,47 @@ function D.Usual(itemID)
     local usual = now and try(AH.Store.Market, rkey, key, now)
     return type(usual) == "number" and usual > 0 and usual or nil
 end
+
+-- Their profession window says where its prices come from; without it, their auction house's
+-- published ones (API.md, "AuctionPrices").
+function D.CraftSource()
+    if not live then return nil end
+    local profit = type(DUI.Craft) == "table" and DUI.Craft.Profit
+    local source = type(profit) == "table" and try(profit.Source)
+    if type(source) ~= "table" then source = DUI.AuctionPrices end
+    return type(source) == "table" and isFn(source.Item) and source or nil
+end
+
+local function wholeCopper(copper)
+    if ns.IsSecret(copper) or type(copper) ~= "number" or copper <= 0 then return nil end
+    return math.floor(copper + 0.5)
+end
+
+function D.CraftPrice(itemID)
+    local source = D.CraftSource()
+    if not source then return nil end
+    local price, seenAt = try(source.Item, itemID)
+    local copper, fresh = wholeCopper(price), source.FRESH   -- Auctionator's prices don't change over
+    if not copper or type(fresh) ~= "number" or type(seenAt) ~= "number" then return copper end
+    local now = AH and AH.Game and try(AH.Game.Now) or time()
+    local left = fresh - (now - seenAt)
+    return copper, left > 0 and left or nil
+end
+
+function D.CraftVendor(itemID)
+    local source = D.CraftSource()
+    return source and wholeCopper(try(source.Vendor, itemID)) or nil
+end
+
+local craftPriceFns = {}
+if live then
+    if isFn(DUI.On) then DUI.On("AuctionPricesChanged", function() tell(craftPriceFns) end) end
+    me.On("SettingChanged", function(_, path)
+        if path == "profitPrices" then tell(craftPriceFns) end
+    end)
+end
+
+function D.OnCraftPrices(fn, where) return addTo(craftPriceFns, fn, where) end
 
 function D.DealShare()
     local share = AH and BP and try(BP.Deal)

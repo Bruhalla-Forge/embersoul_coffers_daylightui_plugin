@@ -426,9 +426,12 @@ local function materialTip(b, r)
 end
 
 -- What is still to get for `count`, in words. Who counts for it is what the Shopping page
--- says, so it matches the list; the materials above it are those of the maker.
+-- says, so it matches the list; the materials above it are those of the maker, and it goes
+-- by their prices.
 local function missingWords(row, info)
-    local n, copper, unpriced = Shopping.Missing(row.recipeID, row.charKey, count)
+    local units = {}
+    for _, r in ipairs(info.reagents) do units[r.ids[1]] = r.unit end
+    local n, copper, unpriced = Shopping.Missing(row.recipeID, row.charKey, count, units)
     if not n then return nil end
     local from = Shopping.FromKey()
     if n > 0 then

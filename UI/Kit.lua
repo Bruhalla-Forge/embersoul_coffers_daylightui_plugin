@@ -1176,8 +1176,8 @@ local finders = 0
 local linked = {}                         -- the last Shift-clicked item: id, name, at
 
 -- By its link: one name may stand for several items, or for one a search can't find.
-ns.HookSecure(nil, "HandleModifiedItemClick", function(link)
-    if finders == 0 or ns.IsSecret(link) or type(link) ~= "string" or not IsModifiedClick("CHATLINK") then return end
+D.OnItemLink(function(link)
+    if finders == 0 then return end
     local id = tonumber(link:match("item:(%d+)"))
     local name = id and C_Item.GetItemInfo(link)
     if ns.IsSecret(name) or type(name) ~= "string" then return end

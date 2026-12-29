@@ -148,6 +148,8 @@
 --   D.ShowTab(id) -> bool. Theirs are "buy", "sell" and "auctions".
 --   D.LinkBox(box, tabId)   a text box on your tab that takes the name of an item
 --       Shift-clicked while it has the cursor (without this the window turns to Buy).
+--   D.OnItemLink(fn(link, list), where)   an item was Shift-clicked. list: in a list of theirs.
+--       When nobody took that one, the same item follows once more without list.
 --   D.Side{ w, build = fn(panel), fill = fn(panel), changed = fn(shown, why) } -> side | nil
 --       The panel on the auction window's right edge, on every tab. One only.
 --       At file load. build is called once, when the panel first opens; fill on every opening
@@ -1091,6 +1093,24 @@ function D.ShowTab(id)
     return (pcall(AH.Window.ShowTab, id))
 end
 
+-- Shift-clicked items. Bags, gear and loot end in the game's function, the lists in DaylightUI's
+-- windows in DUI.InsertLink, which goes on to the game's only when nobody took the link.
+local itemLinkFns = {}
+
+function D.OnItemLink(fn, where) return addTo(itemLinkFns, fn, where) end
+
+if live then
+    local function clicked(words, list)
+        if #itemLinkFns == 0 or ns.IsSecret(words) or type(words) ~= "string" then return end
+        if not words:find("item:", 1, true) or not IsModifiedClick("CHATLINK") then return end
+        tell(itemLinkFns, words, list)
+    end
+    ns.HookSecure(nil, "HandleModifiedItemClick", function(words) clicked(words, false) end, "item link")
+    if isFn(DUI.InsertLink) then
+        try(me.Hook, DUI, "InsertLink", ns.Guard(function(words) clicked(words, true) end, "item link"))
+    end
+end
+
 -- At the auction house the game puts a Shift-clicked item in its own search box, and
 -- DaylightUI then turns to Buy and searches it there. When one of our boxes had the cursor
 -- the item was meant for it: the window comes back and the box gets the name. The turn
@@ -1117,28 +1137,57 @@ function D.LinkBox(box, tabId)
     ns.HookScript(box, "OnEditFocusLost", function() entry.lost = GetTime() end, "item link")
 end
 
+-- The box that has the cursor, else the one that lost it this moment.
+local function boxInUse()
+    for _, entry in ipairs(linkBoxes) do
+        if entry.box:HasFocus() and entry.box:IsVisible() then return entry end
+    end
+    for _, entry in ipairs(linkBoxes) do
+        if entry.box:HasFocus() or entry.lost == GetTime() then return entry end
+    end
+end
+
 if works(windowPart) then
     D.OnAuction("Tab", function(id)
         local before = tabNow
         tabNow = id
-        if id ~= "buy" then return end
-        for _, entry in ipairs(linkBoxes) do
-            if entry.box:HasFocus() or entry.lost == GetTime() then
-                link.to, link.tab, link.left = entry, entry.tab or before, GetTime()
-                return linkToBox()
-            end
-        end
-    end, "item link")
-
-    ns.HookSecure(nil, "HandleModifiedItemClick", function(words)
-        if #linkBoxes == 0 or ns.IsSecret(words) or type(words) ~= "string" or not words:find("item:", 1, true) then return end
-        if not IsModifiedClick("CHATLINK") then return end
-        local name = C_Item.GetItemInfo(words)
-        if ns.IsSecret(name) or type(name) ~= "string" then return end
-        link.name, link.at = name, GetTime()
+        local entry = id == "buy" and boxInUse()
+        if not entry then return end
+        link.to, link.tab, link.left = entry, entry.tab or before, GetTime()
         linkToBox()
     end, "item link")
 end
+
+-- With Buy open already nothing turns, nor in the game's own auction window. DaylightUI fills
+-- our box itself after a click in the bags, but never hears of one in its lists that the
+-- auction house took. An open chat line keeps the item.
+local waiting                    -- box, name: an item from a list that nothing brought yet
+
+local function fromList(name)
+    local tab = D.Tab()
+    if not D.AtAuction() or tab and tab ~= "buy" then return end
+    if link.left and GetTime() - link.left <= 0.3 then return end      -- it has just turned
+    if try(ChatFrameUtil and ChatFrameUtil.GetActiveWindow) then return end
+    local entry = boxInUse()
+    if not entry or entry.tab then return end
+    local mine = { box = entry.box, name = name }
+    waiting = mine
+    ns.After(0, function()
+        if waiting ~= mine then return end
+        waiting = nil
+        mine.box:SetText(mine.name)
+        mine.box:SetFocus()
+    end, "item link")
+end
+
+D.OnItemLink(function(words, list)
+    waiting = nil
+    local name = C_Item.GetItemInfo(words)
+    if ns.IsSecret(name) or type(name) ~= "string" then return end
+    if list then fromList(name) end
+    link.name, link.at = name, GetTime()
+    linkToBox()
+end, "item link")
 
 ---------------------------------------------------------------------------
 -- Our button in the auction window's header and our icon in the bag window's icon row

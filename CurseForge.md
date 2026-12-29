@@ -76,7 +76,7 @@ Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail an
 - Pick a recipe for the full breakdown: who can make it, each material and its price, what's missing, and the auction house cut, for one or for as many as you want to make.
 - It also shows how many you already have and have listed, so you don't craft more of what isn't selling.
 - Recipes that would lose money are hidden until you ask for them. You can also filter by profession, by character, by what you can craft now, or by what sells at least 10 a day.
-- In the options, under Professions, choose which prices profit goes by: the newest ones, as DaylightUI's profession window uses, or the usual price.
+- In the options, under Professions, choose which prices profit goes by: the newest ones or the usual price. It counts for DaylightUI's profession window too. That window shows the profit of a whole craft, the list here that of one item.
 - Put the materials on your shopping list right from there.
 
 ### Shopping list
@@ -139,7 +139,7 @@ Set these in the game's key bindings, under **EmberSoul Coffers**:
 
 - **[DaylightUI](https://daylightui.com) 3.0.5 or newer**
 - DaylightUI's Auction House module, for everything in the auction window
-- DaylightUI's profession window, for the shopping panel
+- DaylightUI's profession window, for the shopping panel and the prices its profits go by
 
 Gold tracking, tooltips and the Coffers window work without the last two.
 

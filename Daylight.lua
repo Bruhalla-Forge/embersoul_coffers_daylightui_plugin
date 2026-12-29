@@ -280,6 +280,9 @@
 --       else the usual price. seconds: how long until it changes over from one to the other.
 --   D.CraftVendor(itemID) -> copper | nil, what a vendor sells one for, as that window has it
 --   D.OnCraftPrices(fn, where)   after any of these changed
+--   D.PriceProfession(fn(itemID) -> copper | nil)   the profits in their profession window use
+--       this price for an item at the auction house. nil: theirs. Nothing else of theirs asks fn.
+--   D.RepriceProfession()   what fn answers changed: that window works its profits out again
 --   D.OpenProfession(skillLineID) -> ok, why   opens that profession of this character. Only
 --       straight from a click or key, a fight included. nil: this game has no way to.
 --       UNVERIFIED (Topen): that the game takes the click on a button of ours.
@@ -2375,6 +2378,42 @@ if live then
 end
 
 function D.OnCraftPrices(fn, where) return addTo(craftPriceFns, fn, where) end
+
+-- Their profit reads its prices from one of two places. Both answer with ours only while a
+-- profit is being worked out: tooltips and the auction house read the same places.
+local priceProfession, pricing = nil, false
+
+function D.RepriceProfession()
+    if live and priceProfession then try(DUI.Fire, "AuctionPricesChanged") end
+end
+
+function D.PriceProfession(fn)
+    if not live or priceProfession or not isFn(fn) then return false end
+    local part = D.Feature("daylight.profit", "Your choice of prices in the profession window")
+    local profit = type(DUI.Craft) == "table" and DUI.Craft.Profit
+    if not part.Need(profit, { "Of" }, "Craft.Profit") then return false end
+    priceProfession = fn
+
+    local function itemPrice(original, itemID)
+        local copper = pricing and fn(itemID)
+        if not copper then return original(itemID) end
+        local _, seenAt = original(itemID)
+        return copper, seenAt
+    end
+    for _, source in pairs({ house = AH and AH.Bridge, auctionator = profit.Auctionator }) do
+        if type(source) == "table" and isFn(source.Item) then part.Wrap(source, "Item", itemPrice) end
+    end
+    part.Wrap(profit, "Of", function(original, ...)
+        if pricing then return original(...) end
+        pricing = true
+        local r = pack(pcall(original, ...))
+        pricing = false
+        if not r[1] then error(r[2], 0) end
+        return unpack(r, 2, r.n)
+    end)
+    part:OnOff(D.RepriceProfession)   -- back to theirs
+    return not part.off
+end
 
 function D.DealShare()
     local share = AH and BP and try(BP.Deal)

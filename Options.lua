@@ -200,11 +200,11 @@ local auctions = {
 }
 
 local professions = {
-    id = "professions", label = "Professions", desc = "What Coffers adds to DaylightUI's profession window, and how it works out profit.",
+    id = "professions", label = "Professions", desc = "What Coffers adds to DaylightUI's profession window, and the prices its profits go by.",
     groups = {
         { label = "Profit", items = {
             { type = "dropdown", key = "make.prices", label = "Prices used for profit",
-              desc = "Newest: the prices DaylightUI's profession window uses. That's the lowest price when an item was last seen, or its usual price once that was 12 hours ago. Usual: a middle price over many days, so one odd listing hardly changes it. This counts for What to make and for crafts Coffers suggests. The shopping list and your selling rules keep their own prices.",
+              desc = "For DaylightUI's profession window, What to make and the crafts Coffers suggests. Newest: the lowest price when an item was last seen, or its usual price once that was 12 hours ago. Usual: a middle price over many days, so one odd listing hardly changes it. The shopping list and your selling rules keep their own prices.",
               values = { newest = "Newest prices", usual = "Usual prices" }, order = { "newest", "usual" } },
         } },
         { label = "Shopping panel", items = {

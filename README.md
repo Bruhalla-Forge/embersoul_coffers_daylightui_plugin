@@ -56,7 +56,7 @@ The Buy tab also gets a **Deals only** switch. It uses DaylightUI's own Deal pri
 
 **What to do now** lists undercut auctions, expired ones to repost, auctions ending soon, auctions that ended on any of your characters, waiting mail, an old full scan, the best craft and the best deal. **Choose what shows** has a switch for each, and lets you set how far ahead "ending soon" looks and when prices count as old.
 
-**What to make** goes by the newest prices, the ones DaylightUI's profession window uses, or by usual prices. The choice is in the options, under Professions.
+**What to make** and the profits in DaylightUI's profession window go by the newest prices or by usual prices. One choice in the options, under Professions, sets both. The profession window shows the profit of a whole craft, the list in What to make that of one item.
 
 ### The ledger
 
@@ -115,7 +115,7 @@ In DaylightUI's options, in the **EmberSoul Coffers** section, or with the gear 
 
 - [DaylightUI](https://daylightui.com) 3.0.5 or newer
 - DaylightUI's Auction House module, for everything in the auction window
-- DaylightUI's profession window, for the shopping panel
+- DaylightUI's profession window, for the shopping panel and the prices its profits go by
 
 Gold tracking, tooltips and the Coffers window work without those two parts.
 

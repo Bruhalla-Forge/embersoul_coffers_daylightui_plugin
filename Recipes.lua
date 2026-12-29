@@ -23,9 +23,10 @@
 -- Cost: VendorPrice, MerchantItems, BasePrice, CraftPrice, UnitPrice, Have,
 --   CanMake, Recipe, Warm, Warming, FloorCost, SourceLabel, Newest.
 -- A price's source is "ah", "vendor" or "craft". Prices are for one, in copper.
--- What a recipe costs and brings goes by the setting make.prices: "newest", the prices of
--- DaylightUI's profession window, or "usual". Only Cost.Recipe follows it. A selling rule's floor
--- and what an item you made is remembered to have cost always go by the usual prices.
+-- What a recipe costs and brings goes by the setting make.prices: "newest", the prices
+-- DaylightUI's profession window comes with, or "usual". Cost.Recipe follows it, and so do the
+-- profits in that window, so both show the same. A selling rule's floor and what an item you made
+-- is remembered to have cost always go by the usual prices.
 --
 -- Signals: RecipesUpdated(charKey, skillLineID | nil), VendorPricesUpdated(),
 -- CraftCostsChanged().
@@ -38,7 +39,7 @@ if ns.idle then return end
 local floor, max = math.floor, math.max
 local SCAN_PER_FRAME = 20
 local SETTLE_DELAY = 0.3
-local MADE_DEPTH = 3       -- newest prices: a material you can make is followed this many crafts deep
+local MADE_DEPTH = 3       -- a recipe's cost: a material you can make is followed this many crafts deep
 local AFTER_RUN = 10       -- seconds after a run in which an item may still be its last one
 
 ---------------------------------------------------------------------------
@@ -1029,10 +1030,10 @@ ns.On("MERCHANT_UPDATE", onMerchant, "vendor update")
 -- Cost model (ns.Cost)
 ---------------------------------------------------------------------------
 
-local cache = { recipe = {}, rows = {}, est = {}, craft = {}, unit = {}, newest = {} }
+local cache = { recipe = {}, rows = {}, est = {}, craft = {}, unit = {}, mats = {} }
 
 local function dropCosts()
-    cache.recipe, cache.rows, cache.est, cache.craft, cache.unit, cache.newest = {}, {}, {}, {}, {}, {}
+    cache.recipe, cache.rows, cache.est, cache.craft, cache.unit, cache.mats = {}, {}, {}, {}, {}, {}
     if cache.timer then cache.timer:Cancel() end
     cache.timer, cache.due = nil, nil
 end
@@ -1137,16 +1138,21 @@ function Cost.UnitPrice(itemID)
     return nil
 end
 
+local function wantsUsual() return ns.Opt("make.prices") == "usual" end
+
 -- Where the newest prices come from, nil when the player chose the usual ones or DaylightUI
 -- has none to give.
 function Cost.Newest()
-    if ns.Opt("make.prices") == "usual" then return nil end
+    if wantsUsual() then return nil end
     return D.CraftSource()
 end
 
--- An item's newest price at the auction house. It gets old without a signal, so the costs are
--- worked out again when the first of the prices they were made with does.
-local function newestListed(itemID)
+-- An item's price at the auction house, by the setting. The newest one gets old without a
+-- signal, so the costs are worked out again when the first of the prices they were made with
+-- does. Without a usual price it's the newest, in their window too.
+local function listed(itemID)
+    local often = wantsUsual() and usual(itemID)
+    if often then return often end
     local copper, left = D.CraftPrice(itemID)
     local due = left and GetTime() + left + 1
     if due and (not cache.due or due < cache.due - 30) then   -- a scan sees them all within moments
@@ -1156,20 +1162,20 @@ local function newestListed(itemID)
     return copper
 end
 
--- One item at the newest prices, the way DaylightUI's profession window counts: the lowest of the
+-- What one item costs, the way DaylightUI's profession window counts: the lowest of the
 -- auction house, a vendor and making it with another recipe of the same profession. making:
 -- the items being priced by making them, so no recipe is followed in a circle.
 -- -> copper, source | nil
-local newestPrice
+local matPrice
 
-local function newestMade(e, making, depth)
+local function madePrice(e, making, depth)
     local row = e.row
     if row.enchant or row.unpriceable or type(row.reagents) ~= "table" or #row.reagents == 0 then return nil end
     local sum = 0
     for _, slot in ipairs(row.reagents) do
         local best
         for _, id in ipairs(type(slot) == "table" and type(slot.ids) == "table" and slot.ids or {}) do
-            local p = newestPrice(id, e.charKey, e.skillLineID, making, depth)
+            local p = matPrice(id, e.charKey, e.skillLineID, making, depth)
             if p and (not best or p < best) then best = p end
         end
         if not best then return nil end
@@ -1178,25 +1184,25 @@ local function newestMade(e, making, depth)
     return floor(sum / yieldOf(row) + 0.5)
 end
 
-newestPrice = function(itemID, charKey, line, making, depth)
+matPrice = function(itemID, charKey, line, making, depth)
     local key = next(making) == nil and charKey .. "|" .. line .. "|" .. itemID   -- on the way down a circle changes the answer
-    local kept = key and cache.newest[key]
+    local kept = key and cache.mats[key]
     if kept then return kept[1], kept[2] end
-    local best, src = newestListed(itemID), "ah"
+    local best, src = listed(itemID), "ah"
     local vendor = D.CraftVendor(itemID) or Cost.VendorPrice(itemID)
     if vendor and (not best or vendor <= best) then best, src = vendor, "vendor" end
     if depth < MADE_DEPTH and not making[itemID] then
         making[itemID] = true
         for _, e in ipairs(Recipes.FindByOutput(itemID)) do
             if e.charKey == charKey and e.skillLineID == line then
-                local made = newestMade(e, making, depth + 1)
+                local made = madePrice(e, making, depth + 1)
                 if made and (not best or made < best) then best, src = made, "craft" end
             end
         end
         making[itemID] = nil
     end
     if not best then src = nil end
-    if key then cache.newest[key] = { best, src } end
+    if key then cache.mats[key] = { best, src } end
     return best, src
 end
 
@@ -1262,18 +1268,18 @@ function Cost.CanMake(charKey, recipeID)
     return estimateCanMake(charKey, row), true
 end
 
--- newest: at the newest prices. What those don't know is taken at the usual ones.
-local function buildRecipe(charKey, recipeID, newest)
+-- A material without a price there is taken at what it costs by the usual prices. kept: every
+-- material is, for the cost that is remembered.
+local function buildRecipe(charKey, recipeID, kept)
     local row, line = Recipes.Recipe(charKey, recipeID)
     if not row then return nil end
     local function price(id)
-        if newest then
-            local p, src = newestPrice(id, charKey, line, {}, 0)
+        if not kept then
+            local p, src = matPrice(id, charKey, line, {}, 0)
             if p then return p, src end
         end
         return Cost.UnitPrice(id)
     end
-    local half = newest and 0.5 or 0   -- their window rounds to the nearest copper
     local t = { recipeID = recipeID, charKey = charKey, skillLineID = line, name = row.name,
                 enchant = row.enchant and true or false, reagents = {}, unpriced = {} }
     -- A consumed slot we cannot price (currency, no item ids): cost unknown.
@@ -1301,10 +1307,10 @@ local function buildRecipe(charKey, recipeID, newest)
     t.yield = yieldOf(row)
     if row.out and not row.enchant then
         t.out = row.out
-        local u = newest and newestListed(row.out) or usual(row.out)
+        local u = listed(row.out) or usual(row.out)
         if u then
-            t.sell = floor(u * t.yield + half)
-            t.cut = floor(t.sell * Data.Cut() + half)
+            t.sell = floor(u * t.yield + 0.5)   -- their window rounds to the nearest copper
+            t.cut = floor(t.sell * Data.Cut() + 0.5)
             t.net = t.sell - t.cut
         end
         t.perDay = Prices.GetPerDay(row.out)
@@ -1326,17 +1332,18 @@ end
 function Cost.Recipe(charKey, recipeID, count)
     recipeID = tonumber(recipeID)
     if not charKey or not recipeID then return nil end
-    local newest = Cost.Newest()
-    -- the auction house's share was measured since, or the prices are others now
-    if cache.cut ~= Data.Cut() or cache.source ~= newest then
+    -- the auction house's share was measured since, the prices are others now, or it's another
+    -- day: usual prices go by the days
+    local cut, source, day, byUsual = Data.Cut(), D.CraftSource(), floor(time() / 86400), wantsUsual()
+    if cache.cut ~= cut or cache.source ~= source or cache.day ~= day or cache.byUsual ~= byUsual then
         dropCosts()
-        cache.cut, cache.source = Data.Cut(), newest
+        cache.cut, cache.source, cache.day, cache.byUsual = cut, source, day, byUsual
     end
     local key = charKey .. "#" .. recipeID
     local t = cache.recipe[key]
     if t == nil then
         local row
-        t, row = buildRecipe(charKey, recipeID, newest ~= nil)
+        t, row = buildRecipe(charKey, recipeID)
         t = t or false
         cache.recipe[key] = t
         if t then
@@ -1437,11 +1444,20 @@ ns.Listen("PricesUpdated", costsChanged, "craft costs prices")
 ns.Listen("VendorPricesUpdated", costsChanged, "craft costs vendor")
 ns.Listen("InventoryChanged", costsChanged, "craft costs inventory")
 ns.Listen("SettingsChanged", function(path)
-    if path == "make.prices" then costsChanged() end
+    if path ~= "make.prices" then return end
+    costsChanged()
+    D.RepriceProfession()
 end, "craft costs setting")
-D.OnCraftPrices(function()
-    if Cost.Newest() then costsChanged() end
-end, "craft costs newest prices")
+D.OnCraftPrices(costsChanged, "craft costs newest prices")
+
+-- Usual prices in DaylightUI's profession window too, when that's the choice.
+D.PriceProfession(function(itemID) return wantsUsual() and usual(itemID) or nil end)
+local function reprice()
+    if wantsUsual() then ns.Debounce("profession prices", 0.2, D.RepriceProfession, "profession prices") end
+end
+for _, signal in ipairs({ "PricesUpdated", "MarketChanged", "DataReady", "PlayerReady" }) do
+    ns.Listen(signal, reprice, "profession prices")
+end
 
 local function recipesChanged()
     index = nil
@@ -1496,7 +1512,7 @@ ns.On("TRADE_SKILL_ITEM_CRAFTED_RESULT", function(_, data)
         end
         if not many then recipeID = found end
     end
-    local t = recipeID and buildRecipe(me, recipeID)
+    local t = recipeID and buildRecipe(me, recipeID, true)
     local cost = t and t.cost
     if not cost or cost <= 0 then return end
     Prices.AddCraftedCost(itemID, qty, cost)

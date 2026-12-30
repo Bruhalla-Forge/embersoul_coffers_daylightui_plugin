@@ -11,9 +11,9 @@ if ns.idle then return end
 
 local API, D, Data, Ledger = ns.API, ns.D, ns.Data, ns.Ledger
 
--- disabled = off("tooltip.on"): the row is dimmed while that switch is off.
-local function off(key)
-    return function(get) return not get(key) end
+-- disabled = off("tooltip.on"): the row is dimmed while that switch is off, or another one named.
+local function off(key, other)
+    return function(get) return not get(key) or other ~= nil and not get(other) end
 end
 
 ---------------------------------------------------------------------------
@@ -146,17 +146,29 @@ local tooltips = {
             { type = "toggle", key = "tooltip.on", label = "Coffers lines",
               desc = "Adds a Coffers section to item tooltips." },
             { type = "toggle", key = "tooltip.advice", label = "Suggestion", disabled = off("tooltip.on"),
-              desc = "Sell, vendor, disenchant, keep or hold, with a short reason." },
+              desc = "Sell, vendor, disenchant, keep or hold." },
+            { type = "toggle", key = "tooltip.reason", label = "Reason for the suggestion", disabled = off("tooltip.on", "tooltip.advice"),
+              desc = "A short line under the suggestion that says why." },
+            { type = "toggle", key = "tooltip.ifSold", label = "If you sell it", disabled = off("tooltip.on", "tooltip.advice"),
+              desc = "For something worth keeping: the best way to sell it anyway." },
             { type = "toggle", key = "tooltip.perDay", label = "Sales per day", disabled = off("tooltip.on"),
               desc = "About how many sell each day, from the prices seen so far." },
-            { type = "toggle", key = "tooltip.disenchant", label = "Disenchanting", disabled = off("tooltip.on"),
-              desc = "What it disenchants into, with chances and values, and who can do it." },
             { type = "toggle", key = "tooltip.deposit", label = "Deposit", disabled = off("tooltip.on"),
               desc = "What listing it at the auction house costs up front." },
             { type = "toggle", key = "tooltip.usedIn", label = "Used in your recipes", disabled = off("tooltip.on"),
               desc = "How many of your characters' recipes need it." },
             { type = "toggle", key = "tooltip.usual", label = "Usual price", disabled = off("tooltip.on"),
               desc = "Only shows while DaylightUI's own usual price line is off." },
+            { type = "toggle", key = "tooltip.scan", label = "Last full scan", disabled = off("tooltip.on"),
+              desc = "How long ago your last full scan was, on items you can sell at the auction house. It's orange once prices count as old. You set that in the Coffers window, on the Overview page, under Choose what shows." },
+        } },
+        { label = "Disenchanting", switch = "tooltip.disenchant", items = {
+            { type = "toggle", key = "tooltip.disenchant", label = "Disenchanting",
+              desc = "What disenchanting an item brings, in its tooltip. While this is off, Coffers doesn't suggest disenchanting anywhere either. DaylightUI's own Disenchant line has its own switch, in its Auction House options under Prices." },
+            { type = "toggle", key = "tooltip.materials", label = "Disenchanting materials", disabled = off("tooltip.on", "tooltip.disenchant"),
+              desc = "Each material it can turn into, with the chance and the price." },
+            { type = "toggle", key = "tooltip.who", label = "Who can disenchant it", disabled = off("tooltip.on", "tooltip.disenchant"),
+              desc = "Your characters who can, or the Enchanting skill it takes." },
         } },
         { label = "Sell or vendor", items = {
             { type = "dropdown", key = "advisor.mode", label = "Suggest the auction house when it pays",
@@ -181,8 +193,14 @@ local auctions = {
         { label = "Selling", items = {
             { type = "toggle", key = "ah.rules", label = "Selling rules",
               desc = "Your rules set the prices on the Sell tab. An item without a rule keeps DaylightUI's price. While this is off, no rule sets a price. The Rules tab and its Expired list still work." },
+            { type = "toggle", key = "ah.askLow", label = "Ask before posting at a low price",
+              desc = "A price under what a vendor pays, or far under what others ask, needs a second click on Post or Repost. While this is off, the first click posts it, also when the game itself would ask. A rule that can't check its floor still asks." },
             { type = "toggle", key = "alerts.undercut", label = "Undercut alerts",
               desc = "A chat line when someone undercuts one of your auctions, while the auction window is open." },
+        } },
+        { label = "Full scan", items = {
+            { type = "toggle", key = "ah.scanAge", label = "Time since your last full scan",
+              desc = "Beside Full scan at the top of the auction window. It's orange once prices count as old. You set that in the Coffers window, on the Overview page, under Choose what shows." },
         } },
         { label = "Side window", items = {
             { type = "toggle", key = "side.on", label = "Side window",

@@ -8,7 +8,7 @@ A World of Warcraft addon for **WoW: Forever** (client 1.60.1, Interface 16001).
 
 It needs **DaylightUI 3.0.5 or newer** and does nothing without it. DaylightUI is made by a different author. This plugin is by **ExGadris**.
 
-This page describes version 0.5.0.
+This page describes version 0.6.0.
 
 ## What it does
 
@@ -20,6 +20,7 @@ This page describes version 0.5.0.
 - No rule applies until you pick one, and a price you type always wins. DaylightUI still does the searching, confirming and posting.
 - The **Expired** list on the Rules tab shows what came back unsold, and auctions you canceled after being undercut. **Repost** posts them again, one item at a time, and My auctions has a link to it.
 - A line in chat when someone undercuts one of your auctions, while the auction window is open.
+- **Ask before posting at a low price** in the options: off, one click posts, also under a vendor's price or far under what others ask.
 
 ### Shopping list
 - Add a recipe and how many you want from the panel on DaylightUI's profession window or from What to make, or add single items by name. The list works out the materials and what you still need.
@@ -43,6 +44,8 @@ A panel on the right of DaylightUI's auction window, on every tab, with six view
 | **Today** | What needs you, and today's auction gold |
 
 The Buy tab also gets a **Deals only** switch. It uses DaylightUI's own Deal price.
+
+At the top of the auction window, beside **Full scan**, you see how long ago your last full scan was. It turns orange once your prices count as old.
 
 ### The Coffers window
 
@@ -74,7 +77,7 @@ The Buy tab also gets a **Deals only** switch. It uses DaylightUI's own Deal pri
 The ledger counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions. DaylightUI's own ledger counts only mail and auctions, so the two show different totals.
 
 ### Tooltips
-- A Coffers section on item tooltips: a suggestion (sell, vendor, disenchant, keep or hold) with a short reason, what to do if you sell something worth keeping, sales per day, what it disenchants into, the deposit, and how many of your recipes use it. Each line has its own switch.
+- A Coffers section on item tooltips: a suggestion (sell, vendor, disenchant, keep or hold) with a short reason, what to do if you sell something worth keeping, sales per day, what it disenchants into, the deposit, how many of your recipes use it, and how long ago your last full scan was. Each line has its own switch. With **Disenchanting** off, Coffers doesn't suggest disenchanting anywhere either.
 
 ## Opening the Coffers window
 
@@ -159,6 +162,7 @@ If DaylightMogul runs your auction house or professions instead of DaylightUI, w
 | `AH/MyAuctions.lua` | Your auctions: expired, repost and undercut alerts |
 | `AH/BuyExtras.lua` | The extras on the Buy tab |
 | `AH/Side.lua` | The side window at the auction house |
+| `AH/ScanAge.lua` | How long ago the last full scan was, in the auction window |
 | `AH/ShoppingTab.lua` | The shopping list at the auction house and in the Coffers window |
 | `Craft/Pane.lua` | The panel on the profession window |
 | `Window/Window.lua` | The Coffers window |

@@ -1,7 +1,8 @@
 -- EmberSoul Coffers: item tooltip lines and the sell-or-vendor advice (GPL-3.0, see Core.lua).
 --
 -- One "Coffers" section on item tooltips with what DaylightUI's own lines leave
--- out: a suggestion, sales per day, disenchanting, the deposit and your recipes.
+-- out: a suggestion, sales per day, disenchanting, the deposit, your recipes and how
+-- long ago the last full scan was. Each has its own switch.
 -- "Usual price" joins only while DaylightUI's own usual line is off.
 --
 -- DaylightUI's tooltips draw the lines (me.AddTooltipLines). While those are off
@@ -180,7 +181,7 @@ end
 -- The advice, in this order:
 --   keep        one of your recipes uses it. What follows is then the advice for
 --               selling it anyway
---   disenchant  one of your characters can (only you, for a bound item), and it
+--   disenchant  its switch is on, one of your characters can (only you, for a bound item), and it
 --               beats both the vendor by your margin and the auction house
 --   ah          it sells, and what is left after the cut and the deposits you
 --               may lose beats the vendor by your margin; "hold" instead while
@@ -237,6 +238,7 @@ end
 
 -- What disenchanting count brings after the cut, and who can: "You" or a name.
 local function disenchantValue(itemID, count, bound)
+    if not ns.Opt("tooltip.disenchant") then return nil end
     local DE = ns.Disenchant
     if type(DE.Outcomes) ~= "function" then return nil end
     local list, info = DE.Outcomes(itemID)
@@ -325,7 +327,8 @@ local function adviceLine(out, itemID, ctx)
     local a = Tooltip.Advice(itemID, ctx.count, ctx.bound)
     if not a then return end
     out[#out + 1] = { "Suggestion", a.text, a.role }
-    if a.sell then out[#out + 1] = { "If you sell it", a.sell.text } end
+    if a.sell and ns.Opt("tooltip.ifSold") then out[#out + 1] = { "If you sell it", a.sell.text } end
+    if not ns.Opt("tooltip.reason") then return end
     -- The recipe count has a line of its own.
     if a.reason and not (a.key == "keep" and ns.Opt("tooltip.usedIn")) then
         out[#out + 1] = { text = a.reason, role = "LABEL" }
@@ -365,13 +368,15 @@ local function disenchantLine(out, itemID, ctx)
     local facts = itemFacts(itemID)
     if not facts then return end
     local value = num((DE.Value(itemID)))
-    out[#out + 1] = { "Disenchants into", value and ("~" .. money(value)) or "no price yet" }
-    for _, o in ipairs(list) do
+    local materials = ns.Opt("tooltip.materials")
+    out[#out + 1] = { materials and "Disenchants into" or "Disenchant value", value and ("~" .. money(value)) or "no price yet" }
+    for _, o in ipairs(materials and list or {}) do
         local each = num(DE.UsualOf(o.itemID))
         local many = o.min == o.max and tostring(o.min) or (o.min .. "-" .. o.max)
         out[#out + 1] = { string.format("%s %s x%s", DE.PctText(o.chance), DE.MaterialName(o.itemID), many),
                           each and (money(each) .. " each") or "no price yet", each and "VALUE" or "LABEL" }
     end
+    if not ns.Opt("tooltip.who") then return end
     local charKey, _, all = DE.WhoCan(info.skill, isBound(itemID, facts, ctx.worn or ctx.bound))
     if charKey then
         out[#out + 1] = { "Can disenchant it", whoText(all) }
@@ -394,6 +399,16 @@ local function usedInLine(out, itemID)
     if n > 0 then out[#out + 1] = { "Used in", "your " .. recipeWords(n) } end
 end
 
+local function scanLine(out, itemID, ctx)
+    if ctx.worn then return end
+    local facts = itemFacts(itemID)
+    if not facts or isBound(itemID, facts, ctx.bound) then return end
+    -- no vendor price and never seen for sale: such as conjured food
+    if facts.sellPrice == 0 and not price("GetUsual", itemID) and not price("GetLowest", itemID) then return end
+    local scan = ns.Todo.Scan()
+    if scan then out[#out + 1] = { "Last full scan", scan.ago, scan.old and "WARN" or nil } end
+end
+
 local LINES = {
     { key = "advice", fn = adviceLine },
     { key = "usual", fn = usualLine },
@@ -401,6 +416,7 @@ local LINES = {
     { key = "disenchant", fn = disenchantLine },
     { key = "deposit", fn = depositLine },
     { key = "usedIn", fn = usedInLine },
+    { key = "scan", fn = scanLine },
 }
 
 -- A hovered bag item fills its tooltip several times a second, so the rows are

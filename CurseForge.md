@@ -52,6 +52,8 @@ A panel beside DaylightUI's auction window, with six views. It remembers which o
 
 The Buy tab also gets a **Deals only** switch. Both it and the Deals view use the Deal price you set in DaylightUI. For the item you open there, it also shows sales per day, how many you own, what yours cost, and the average price for the amount you're buying.
 
+At the top of the auction window, beside **Full scan**, you see how long ago your last full scan was. It turns orange once your prices count as old.
+
 ### The Ledger
 Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions, on every character you play. Look at all your characters on this auction house or just one, in five views:
 
@@ -96,10 +98,11 @@ Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail an
 - **No rule applies until you pick one**, and a price you type always wins.
 - The **Expired** list on the Rules tab shows what came back unsold, and auctions you canceled after being undercut. **Repost** posts them again, one item at a time.
 - Get a line in chat when someone undercuts one of your auctions.
+- Tired of the second click when you post something cheap? Turn off **Ask before posting at a low price** in the options.
 
 ### Tooltips
 - A suggestion with a short reason: sell, vendor, disenchant, keep or hold. You set how much more than a vendor the auction house must pay.
-- Sales per day, what an item disenchants into, the deposit, and how many of your recipes use it. Each line has its own switch.
+- Sales per day, what an item disenchants into, the deposit, how many of your recipes use it, and how long ago your last full scan was. Each line has its own switch.
 
 ---
 

@@ -2,7 +2,7 @@
 ## Title: EmberSoul Coffers (DaylightUI Plugin)
 ## Notes: Selling rules, shopping lists, gold tracking and price advice for DaylightUI's auction house, professions and tooltips.
 ## Author: ExGadris
-## Version: 0.5.0
+## Version: 0.6.0
 ## Dependencies: DaylightUI
 ## OptionalDeps: DaylightUI_AuctionHouse, DaylightUI_Tooltip, DaylightUI_Bags, DaylightUI_InfoPanel, EmberSoul_Coffers
 ## Category: DaylightUI Plugins
@@ -32,6 +32,7 @@ AH\RulesTab.lua
 AH\MyAuctions.lua
 AH\BuyExtras.lua
 AH\Side.lua
+AH\ScanAge.lua
 AH\ShoppingTab.lua
 Craft\Pane.lua
 Window\Window.lua

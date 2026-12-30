@@ -1274,7 +1274,7 @@ ns.Listen("SettingsChanged", function(path)
     path = type(path) == "string" and path or "side"
     if path == "side" then current = nil end      -- another profile, with views of its own
     if path == "side" or path == "side.on" or path == "side.open" then apply() end
-    if path == "side" or path == "ledger.on" then soon() end
+    if path == "side" or path == "ledger.on" or path == "tooltip" or path == "tooltip.disenchant" then soon() end
 end, WHERE .. " settings")
 
 ns.Probe.Register("side", function(add)

@@ -13,6 +13,8 @@
 --   Todo.Age() -> 1-99, "hours" | "days", Todo.SetAge(n | nil, unit | nil) -> n, unit as they count now
 --       prices are old after so long. In both, anything that isn't a number of 1 or more
 --       changes nothing, and a number that is too big becomes the biggest.
+--   Todo.Scan() -> { at, ago, old } | nil    DaylightUI's last Full scan here: when (nil: never), that in
+--       words, and whether prices from then count as old. nil when DaylightUI can't tell.
 --   Todo.List(only | nil) -> { row, ... }     the kinds that are on, in order. only = { [key] = true }:
 --       just these. A row:
 --       { key, state, title, line, short, brief, right, tip, icon, quality, itemID, recipeID, charKey,
@@ -300,21 +302,28 @@ local function noPrices()
     return not (m and type(m.items) == "table" and next(m.items) ~= nil)
 end
 
+function Todo.Scan()
+    local at, known = lastScan()
+    if not known then return nil end
+    if not at then return { ago = "none yet", old = true } end
+    local n, unit = Todo.Age()
+    return { at = at, ago = Maths.Ago(at), old = time() - at >= n * (unit == "hours" and 3600 or 86400) }
+end
+
 local PRESS = "Press Full scan at the auction house"
 local SCAN_TIP = "It reads the price of everything at once. A search for one item doesn't count."
 
 function BUILD.scan()
-    local at, known = lastScan()
-    if not known or noPrices() then return nil end
-    if not at then
+    local scan = Todo.Scan()
+    if not scan or noPrices() then return nil end
+    if not scan.at then
         return { state = "ok", title = "Get prices", line = PRESS, brief = "No full scan yet", right = "press Full scan",
                  tip = { SCAN_TIP } }
     end
-    local n, unit = Todo.Age()
-    if time() - at < n * (unit == "hours" and 3600 or 86400) then
-        return { state = "none", short = "Prices are recent", tip = { "Last full scan: " .. Maths.When(at) } }
+    if not scan.old then
+        return { state = "none", short = "Prices are recent", tip = { "Last full scan: " .. Maths.When(scan.at) } }
     end
-    local ago = Maths.Ago(at)
+    local ago = scan.ago
     return { state = "ok", title = "Last full scan was " .. ago, line = PRESS, brief = "Last full scan " .. ago,
              right = "press Full scan", tip = { SCAN_TIP } }
 end

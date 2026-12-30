@@ -53,10 +53,11 @@ end
 -- Every setting and its default. They are saved in the player's DaylightUI
 -- profile, in the module Options.lua registers.
 ns.DEFAULTS = {
-    tooltip = { on = true, advice = true, perDay = true, disenchant = true, deposit = true, usedIn = true, usual = true },
+    tooltip = { on = true, advice = true, reason = true, ifSold = true, perDay = true, disenchant = true, materials = true,
+                who = true, deposit = true, usedIn = true, usual = true, scan = true },   -- disenchant: also whether that is suggested
     advisor = { mode = "pct", pct = 20, fixed = 5000 },   -- how much the auction house must beat a vendor by
     alerts = { undercut = true, vendor = true },
-    ah = { rules = true, shopping = true, buyInfo = true, deals = 70 },   -- deals: % of the usual price, while DaylightUI has no Deal price
+    ah = { rules = true, shopping = true, buyInfo = true, scanAge = true, askLow = true, deals = 70 },   -- askLow: a second click for a low price; deals: % of the usual price, while DaylightUI has no Deal price
     side = { on = true, open = true, buy = "shopping", sell = "price", auctions = "today", days = 30 },   -- the window beside the auction house, and its view for each tab
     shop = { group = "where" },   -- "where" | "recipe" | "none"
     pane = { on = true, folded = false },

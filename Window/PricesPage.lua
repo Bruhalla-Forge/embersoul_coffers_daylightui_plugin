@@ -938,6 +938,11 @@ Window.AddPage("prices", {
     signals = { "PricesUpdated", "LedgerChanged", "InventoryChanged", "ShoppingChanged" },
 })
 
+ns.Listen("SettingsChanged", function(path)
+    if path ~= "tooltip" and path ~= "tooltip.disenchant" then return end
+    if V.card and V.card:IsVisible() and picked then paintHead() end
+end, "prices page suggestion")
+
 -- A frame later: by then the auction house and its window both know they're open or shut.
 local function houseChanged()
     ns.Debounce("prices page auction house", 0, function()

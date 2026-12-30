@@ -128,6 +128,10 @@
 --       A small plain icon in the same header, always left of every D.HeaderButton. icon:
 --       white on a clear ground. Paint() asks lit() again: true keeps it in the accent
 --       color. tip and line are asked each time the tooltip opens. At file load.
+--   D.HeaderNote(make, fill) -> { Paint() } | nil
+--       A piece of ours right of the Full scan link in that header. make(window) -> frame,
+--       once. fill(frame) -> bool, whether it shows: after each repaint of the header, so at
+--       least once a minute while the window is open, and at Paint(). At file load.
 --   D.BagIcon{ key, icon, tip, line, onClick, wanted } -> { Layout(), Shown() } | nil
 --       icon: white on a clear ground, since DaylightUI draws it small and tints it.
 --       In the bag window's icon row, beside the search box. At file load. During a fight
@@ -1324,6 +1328,27 @@ function D.HeaderIcon(spec)
     return icon
 end
 
+function D.HeaderNote(make, fill)
+    if not works(windowPart) or not isFn(make) or not isFn(fill) then return nil end
+    local part = auctionPart("daylight.headernote", "The time since your last full scan in the auction window")
+    if not works(part) or not part.Need(AH.Window, { "Header" }, "Window") then return nil end
+    local note, frame = {}, nil
+    note.Paint = part.Guard(function()
+        if frame then frame:SetShown(fill(frame) == true) end
+    end, "the last scan in the auction window")
+    whenBuilt(part.Guard(function()
+        local link = AH.Window.scanLink
+        if type(link) ~= "table" then return part:Disable("this DaylightUI has no Window.scanLink") end
+        frame = make(AH.Window.frame)
+        -- the text: the link around it keeps its first width when the font changes
+        frame:SetPoint("LEFT", type(link.text) == "table" and link.text or link, "RIGHT", 0, 0)
+        part:OnOff(function() frame:Hide() end)
+        part.Hook(AH.Window, "Header", note.Paint)
+        note.Paint()
+    end, "the last scan in the auction window"), "the last scan in the auction window")
+    return note
+end
+
 local bags = live and isFn(DUI.GetModule) and try(DUI.GetModule, DUI, "Bags")
 bags = type(bags) == "table" and type(bags.ns) == "table" and bags.ns or nil
 local bagPart = live and D.Feature("daylight.bags", "The Coffers button in the bag window") or nil
@@ -1971,8 +1996,11 @@ local function subOf(original, r)
     return original(r)
 end
 
+-- Off: their question for a low price is left out. A rule's, about a floor it can't check, stays.
+local function asksLow() return ns.Opt("ah.askLow") ~= false end
+
 local function lowWords(original, r, qty, unit)
-    local text = original(r, qty, unit)
+    local text = asksLow() and original(r, qty, unit) or nil
     if text or not rules then return text end
     return words(rules.low, r, qty, unit)
 end
@@ -2203,7 +2231,7 @@ function Sell.Price(key)
             out.low = "It couldn't be compared with what others ask."
         elseif type(low) == "string" then
             out.low = low
-        elseif d.far then
+        elseif d.far and asksLow() then
             out.low = "That's under half the usual price (" .. D.Money(d.usual) .. ")."
         end
     end
@@ -2254,6 +2282,46 @@ local waiting          -- { key, qty, unit, hours } | nil
 local sending = false
 if works(postPart) then
     postPart.Hook(AP, "Send", function() if not sending then waiting = nil end end)
+end
+
+-- For a price it finds low the game posts nothing and wants a second call. With ah.askLow
+-- off that call follows in the same click, whoever posts: Sell or us.
+-- UNVERIFIED (T50): that one click is good for both calls. Where it isn't, nothing is sent
+-- and no answer comes, and the second click is asked for again until the next /reload.
+local oneClickFails = false
+local wentOut = false        -- something was sent, or went up, after the last such call
+for _, event in ipairs({ "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_MULTISELL_START" }) do
+    ns.On(event, function() wentOut = true end, "a post in one click")
+end
+
+-- The game asks with a pop-up of its own as well, by the time its first call is back. With
+-- the post confirmed its buttons do nothing anymore.
+local function closeWarning()
+    if isFn(StaticPopup_Hide) then try(StaticPopup_Hide, "AUCTION_HOUSE_POST_WARNING") end
+end
+
+if works(postPart) then
+    postPart.Wrap(AP, "Send", function(original, key, qty, unit, hours, onDone, ...)
+        if asksLow() or oneClickFails then return original(key, qty, unit, hours, onDone, ...) end
+        local confirmed = false
+        local ok, reason, detail = original(key, qty, unit, hours, function(done, why, ...)
+            if confirmed and not done and why == "timeout" and not wentOut then
+                oneClickFails = true
+                ns.Print("the game didn't answer that post, so you'll be asked about low prices again until you /reload. Check your auctions before you post it again.")
+            end
+            if isFn(onDone) then return onDone(done, why, ...) end
+        end, ...)
+        if ok or reason ~= "confirm" then return ok, reason, detail end
+        wentOut = false
+        local sent, why, words = AP.Confirm()
+        if sent then
+            confirmed = true
+            closeWarning()
+            return true
+        end
+        if try(AP.Warned) then return false, "confirm" end   -- the line was busy: the next click does it
+        return false, why, words
+    end)
 end
 
 -- Restricted: the caller is a click or a key press.

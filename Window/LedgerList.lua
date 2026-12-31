@@ -8,8 +8,9 @@
 -- The bars keep the whole range and light the picked days; the entries and the totals are of
 -- those days. The search box and the smallest amount only hide entries, and the bottom line
 -- says how many are left. Loot of one character, hour and zone is one line that opens up,
--- and so are vendor sales made close together. Archived entries are loaded by the link in
--- the bottom line. Also the boxes for a note and with the entries as text to copy.
+-- and so are vendor sales and expenses of one kind made close together. Archived entries are
+-- loaded by the link in the bottom line. Also the boxes for a note and with the entries as
+-- text to copy.
 
 local ADDON, ns = ...
 if ns.idle then return end
@@ -48,7 +49,7 @@ local NOT_RECORDED = "Entries from before zones were recorded, and gold that cam
 local state                    -- LP.State(), from the last fill
 local V = { list = {}, seen = 0, by = "source" }   -- the pieces; by: what the totals are split by
 local open = {}                -- the entries whose group is open, by markKey
-local SALES_GAP = 300           -- vendor sales at most this many seconds apart are one line
+local CLOSE = 300               -- sales and expenses at most this many seconds apart are one line
 
 local loading = false          -- archived entries are being loaded
 local said                     -- an answer for the bottom line
@@ -308,7 +309,7 @@ local function filterPick(host)
     local items = { { key = "least", title = true, text = "SMALLEST AMOUNT" } }
     for _, l in ipairs(LEAST) do items[#items + 1] = { key = l[1], text = l[2] } end
     items[#items + 1] = { key = "lines", title = true, text = "LINES" }
-    items[#items + 1] = { key = "group", text = "Group loot and vendor sales" }
+    items[#items + 1] = { key = "group", text = "Group similar entries" }
     return Kit.Pick(host, {
         where = "ledger list filter", w = Kit.SLOT, items = function() return items end, label = function() return "Filter" end,
         checked = function(key)
@@ -320,7 +321,7 @@ local function filterPick(host)
             LP.Set({ least = key })
         end,
         tip = { "The smallest amount hides entries from the list. The graph and the totals still count them.",
-            "Grouping puts loot from the same hour and zone on one line, and vendor sales made close together on another. Click a line to see each entry. While you search, every entry has its own line." },
+            "Grouping puts loot from the same hour and zone on one line. Vendor sales and expenses of the same kind share a line when they were made close together. Auction expenses also have to be for the same item. Click a line to see each entry. While you search, every entry has its own line." },
     })
 end
 
@@ -467,17 +468,20 @@ local function under(t, key)
     return v
 end
 
+-- One visit to a vendor: every entry soon after the one before, whatever the clock says.
+local function isClose(g, e) return math.abs(g.last - e.t) <= CLOSE end
+
 -- What may be grouped -> whether entry e, the next older one, still belongs to group g.
-local GROUPS = {
-    loot = function(g, e) return g.hour == hourOf(e.t) end,
-    -- One visit to a vendor: every sale soon after the one before, whatever the clock says.
-    vendorSale = function(g, e) return math.abs(g.last - e.t) <= SALES_GAP end,
-}
+-- Of what goes both ways (mail, trades) every entry keeps its own line.
+local GROUPS = { loot = function(g, e) return g.hour == hourOf(e.t) end, vendorSale = isClose }
+for _, s in ipairs(Ledger.SOURCES) do
+    if s.dir == "out" then GROUPS[s.key] = isClose end
+end
 
 -- A group stays open while any entry it was opened with is in it: its oldest one can be
 -- moved to another source, and older ones can be loaded.
 local function markKey(e)
-    return table.concat({ e.charKey, e.source, e.zone or "", e.t }, "|")
+    return table.concat({ e.charKey, e.source, e.zone or "", e.itemID or e.detail or "", e.t }, "|")
 end
 
 local function isOpen(g)
@@ -489,7 +493,8 @@ local function isOpen(g)
 end
 
 -- The rows of V.list, newest first. A row is the entry itself, or a group { members,
--- copper, ... } of one character, zone and source, in the place of its newest entry.
+-- copper, ... } of one character, zone and source, in the place of its newest entry. What an
+-- entry was about (its item, or who the mail went to) is the same in all of a group.
 local function entryRows()
     local rows = {}
     V.grouped = false
@@ -499,14 +504,18 @@ local function entryRows()
         e.inside = nil
         local belongs = group and GROUPS[e.source]
         if belongs then
-            local newest = under(under(by, e.charKey), e.source)
-            local g = newest[e.zone or ""]
+            local newest = under(under(under(by, e.charKey), e.source), e.zone or "")
+            local about = e.itemID or e.detail or ""
+            local g = newest[about]
             if not g or not belongs(g, e) then
-                g = { members = {}, copper = 0, t = e.t, charKey = e.charKey, zone = e.zone, source = e.source, hour = hourOf(e.t) }
-                newest[e.zone or ""] = g
+                g = { members = {}, copper = 0, t = e.t, charKey = e.charKey, zone = e.zone, source = e.source, hour = hourOf(e.t),
+                    about = { itemID = e.itemID, detail = e.detail, qty = 0 } }
+                newest[about] = g
             end
             g.members[#g.members + 1] = e
             g.copper = g.copper + e.copper
+            -- How many in all, unless one of them doesn't say.
+            g.about.qty = g.about.qty and e.qty and g.about.qty + e.qty or nil
             g.last = e.t
             e.inside = g
         end
@@ -520,8 +529,9 @@ local function entryRows()
         elseif g.members[1] == e then
             V.grouped = true
             g.open = isOpen(g)
-            -- By the oldest sale, which stays the same while more are sold.
-            g.key = table.concat({ g.charKey, g.source, g.source == "loot" and g.hour or g.last, g.zone or "" }, "|")
+            -- By the oldest entry, which stays the same while more come in.
+            g.key = table.concat({ g.charKey, g.source, g.source == "loot" and g.hour or g.last, g.zone or "",
+                g.about.itemID or g.about.detail or "" }, "|")
             rows[#rows + 1] = g
             if g.open then
                 for _, x in ipairs(g.members) do
@@ -652,29 +662,31 @@ local function fillRow(b, row, cols)
     end
     b.sign:SetShown(row.members ~= nil)
     b.times:Hide()
+    local name, times = Kit.WhatParts(row.about or row)
+    local what = Kit.What(row.about or row)
     if row.members then
         b.sign:SetText(row.open and "\226\128\147" or "+")
         ink(b.sign, "TEXT")
         put(b.sign, b, x, SIGN_W)
         x, w = x + SIGN_W, w - SIGN_W
-        b.detail:SetText(#row.members .. " times" .. (row.zone and ", " .. row.zone or ""))
-        ink(b.detail, "VALUE")
+        local count = #row.members .. " times"
+        name = name and count .. ", " .. name
+        what = what and count .. ", " .. what or row.zone and count .. ", " .. row.zone or count
     else
-        local name, times = Kit.WhatParts(row)
-        local what = Kit.What(row) or row.note
-        -- Too long: the name is cut, and how many there were stays behind it.
-        if times and Kit.Wide(what, "body") > w then
-            wide = Kit.Wide(times, "body")
-            what = name
-            b.times:SetText(times)
-            ink(b.times, "VALUE")
-            put(b.times, b, x + w - wide, wide)
-            b.times:Show()
-            w = w - wide - 4
-        end
-        b.detail:SetText(what or row.zone or "-")
-        ink(b.detail, what and "VALUE" or row.zone and "LABEL" or "OFF")
+        what = what or row.note
     end
+    -- Too long: the name is cut, and how many there were stays behind it.
+    if times and Kit.Wide(what, "body") > w then
+        wide = Kit.Wide(times, "body")
+        what = name
+        b.times:SetText(times)
+        ink(b.times, "VALUE")
+        put(b.times, b, x + w - wide, wide)
+        b.times:Show()
+        w = w - wide - 4
+    end
+    b.detail:SetText(what or row.zone or "-")
+    ink(b.detail, what and "VALUE" or row.zone and "LABEL" or "OFF")
     put(b.detail, b, x, w)
     Kit.Amount(b.amount, row.copper, MONEY)
 end
@@ -697,7 +709,7 @@ end
 
 local function groupTip(b, g)
     local most = 0
-    for _, x in ipairs(g.members) do most = math.max(most, x.copper) end
+    for _, x in ipairs(g.members) do most = math.max(most, math.abs(x.copper)) end
     local lines = {
         { "Together", D.Money(g.copper, { sign = true }) },
         { "Largest", D.Money(most) },
@@ -707,6 +719,8 @@ local function groupTip(b, g)
         { "Zone", g.zone or "Not recorded" },
         g.open and "Click to put them on one line again." or "Click to see each of them.",
     }
+    local what = Kit.What(g.about)
+    if what then table.insert(lines, 1, { g.about.itemID and "Item" or "Detail", what }) end
     Kit.Tip(b, Ledger.SourceLabel(g.source) .. ", " .. #g.members .. " times", lines, "ANCHOR_RIGHT")
 end
 

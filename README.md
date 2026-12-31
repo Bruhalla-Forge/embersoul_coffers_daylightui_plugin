@@ -63,7 +63,7 @@ At the top of the auction window, beside **Full scan**, you see how long ago you
 
 ### The ledger
 
-- **List:** every entry, with bars and totals by source or by zone. Click a bar to see that day. Search by item, player, quest or note, hide small amounts, and copy it into a spreadsheet. Loot from the same hour and zone is one line that opens up, and so are vendor sales made close together.
+- **List:** every entry, with bars and totals by source or by zone. Click a bar to see that day. Search by item, player, quest or note, hide small amounts, and copy it into a spreadsheet. Loot from the same hour and zone is one line that opens up, and so are vendor sales, or expenses of the same kind, made close together (auction expenses only for the same item).
 - **Graph:** earned and spent, or your gold over time, by day, week or month. Click a bar to see its entries.
 - **Days:** one line per day, week or month, with the biggest source of each.
 - **Items:** the items you add yourself, or everything you bought and sold in the range, with how many and what that earned and cost you.

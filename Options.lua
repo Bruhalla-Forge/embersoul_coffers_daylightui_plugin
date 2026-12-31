@@ -2,9 +2,8 @@
 --
 -- Registers our module with DaylightUI, so the settings (ns.DEFAULTS) live in the
 -- player's DaylightUI profile, and draws the pages of our section in its options:
--- Tooltips, Auction house, Professions, Window and buttons, and Data. The rows and pages follow
--- DaylightUI's API.md. Fires SettingsChanged(path, value) when one changes. What shows under
--- "What to do now" is chosen on the Overview page (Todo.lua), not here.
+-- Tooltips, Auction house, What to do now, Professions, Window and buttons, and Data. The rows and
+-- pages follow DaylightUI's API.md. Fires SettingsChanged(path, value) when one changes.
 
 local ADDON, ns = ...
 if ns.idle then return end
@@ -136,6 +135,39 @@ local function deleteButton(name, label, desc, question, done, run)
 end
 
 ---------------------------------------------------------------------------
+-- The time since the last full scan: when it is old, and its colors. UNVERIFIED: a "gradient"
+-- row and noSearch work in DaylightUI's options but aren't in its API.md's list.
+---------------------------------------------------------------------------
+
+local function scanColors() return { lo = ns.Opt("scanColor.new"), hi = ns.Opt("scanColor.old") } end
+
+local function setScanColors(pair)
+    ns.SetOpt("scanColor.new", pair.lo)
+    ns.SetOpt("scanColor.old", pair.hi)
+end
+
+local function usualScanColors() return { lo = ns.DEFAULTS.scanColor.new, hi = ns.DEFAULTS.scanColor.old } end
+
+-- It shows neither in the auction window nor in tooltips.
+local function noScanTime(get)
+    return not get("ah.scanAge") and not (get("tooltip.on") and get("tooltip.scan"))
+end
+
+-- Both pages that go by this time have its rows, so nobody has to look for them on the other.
+-- Search finds the first page's.
+local function oldPriceRows(again)
+    local function unused(get) return noScanTime(get) and not get("todo.scan") end
+    return { type = "slider", key = "todo.age", label = "Prices are old after", min = 1, max = 99, step = 1, disabled = unused, noSearch = again,
+             desc = "Counted from your last full scan. The reminder under What to do now comes then, and the time since your last full scan has its second color." },
+        { type = "dropdown", key = "todo.unit", label = "Counted in", disabled = unused, noSearch = again,
+          desc = "Whether the number above is hours or days.",
+          values = { hours = "Hours", days = "Days" }, order = { "hours", "days" } }
+end
+
+local oldAfter, oldUnit = oldPriceRows()
+local oldAfterAgain, oldUnitAgain = oldPriceRows(true)
+
+---------------------------------------------------------------------------
 -- Pages
 ---------------------------------------------------------------------------
 
@@ -160,7 +192,7 @@ local tooltips = {
             { type = "toggle", key = "tooltip.usual", label = "Usual price", disabled = off("tooltip.on"),
               desc = "Only shows while DaylightUI's own usual price line is off." },
             { type = "toggle", key = "tooltip.scan", label = "Last full scan", disabled = off("tooltip.on"),
-              desc = "How long ago your last full scan was, on items you can sell at the auction house. It's orange once prices count as old. You set that in the Coffers window, on the Overview page, under Choose what shows." },
+              desc = "How long ago your last full scan was, on items you can sell at the auction house. Its colors, and when it counts as old, are on the Auction house page under Full scan." },
         } },
         { label = "Disenchanting", switch = "tooltip.disenchant", items = {
             { type = "toggle", key = "tooltip.disenchant", label = "Disenchanting",
@@ -198,10 +230,6 @@ local auctions = {
             { type = "toggle", key = "alerts.undercut", label = "Undercut alerts",
               desc = "A chat line when someone undercuts one of your auctions, while the auction window is open." },
         } },
-        { label = "Full scan", items = {
-            { type = "toggle", key = "ah.scanAge", label = "Time since your last full scan",
-              desc = "Beside Full scan at the top of the auction window. It's orange once prices count as old. You set that in the Coffers window, on the Overview page, under Choose what shows." },
-        } },
         { label = "Side window", items = {
             { type = "toggle", key = "side.on", label = "Side window",
               desc = "A Coffers window at the right of the auction window, on every tab: your shopping list, prices, deals, your favorites, what to craft and what to do today. A button beside the Coffers button opens and closes it." },
@@ -213,6 +241,44 @@ local auctions = {
               desc = "A chat line when a vendor you open sells something on your shopping list." },
             { type = "toggle", key = "ah.buyInfo", label = "Extra facts on the Buy tab",
               desc = "For the open item: sales per day, how many you own, what yours cost, and what each costs on average for the amount you're buying." },
+        } },
+        { label = "Full scan", items = {
+            { type = "toggle", key = "ah.scanAge", label = "Time since your last full scan",
+              desc = "Beside Full scan at the top of the auction window." },
+            { type = "gradient", label = "Colors for that time", disabled = noScanTime, get = scanColors, set = setScanColors, default = usualScanColors,
+              desc = "Left: right after a scan. Right: once prices are old. It fades from one to the other, in item tooltips too." },
+            oldAfter, oldUnit,
+        } },
+    },
+}
+
+local todo = {
+    id = "todo", label = "What to do now", desc = "What Coffers reminds you of on its Overview page. All but the best craft and the best deal also show in the side window's Today and in the tooltips of the minimap button and the data text.",
+    groups = {
+        { label = "Your auctions", items = {
+            { type = "toggle", key = "todo.undercut", label = "Undercut auctions",
+              desc = "Someone sells the same for less." },
+            { type = "toggle", key = "todo.expired", label = "Expired auctions to repost",
+              desc = "Auctions that didn't sell and can go up again." },
+            { type = "toggle", key = "todo.ending", label = "Auctions ending soon",
+              desc = "Auctions that run out within the hours below." },
+            { type = "slider", key = "todo.hours", label = "Hours ahead", min = 1, max = 24, step = 1, disabled = off("todo.ending"),
+              desc = "How many hours before its end an auction counts as ending soon." },
+            { type = "toggle", key = "todo.ended", label = "Ended auctions to collect",
+              desc = "On any of your characters. It goes away once that character has opened the mailbox." },
+        } },
+        { label = "Old prices", items = {
+            { type = "toggle", key = "todo.scan", label = "Old prices",
+              desc = "Reminds you when it's time for a full scan." },
+            oldAfterAgain, oldUnitAgain,
+        } },
+        { label = "Everything else", items = {
+            { type = "toggle", key = "todo.mail", label = "Mail waiting",
+              desc = "Letters in the mailbox of any of your characters." },
+            { type = "toggle", key = "todo.craft", label = "Best thing to craft",
+              desc = "The craft that earns the most right now." },
+            { type = "toggle", key = "todo.deal", label = "Best deal to buy",
+              desc = "Something for sale far under its usual price." },
         } },
     },
 }
@@ -299,7 +365,7 @@ ns.DUI:RegisterModule(ns.MODULE, {
     plugin = ADDON,
     label = ns.TITLE,
     defaults = Data.CopyTable(ns.DEFAULTS),
-    options = { pages = { tooltips, auctions, professions, window, data } },
+    options = { pages = { tooltips, auctions, todo, professions, window, data } },
 })
 
 ns.me.On("SettingChanged", function(scope, path, value)

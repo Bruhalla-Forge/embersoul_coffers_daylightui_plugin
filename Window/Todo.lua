@@ -7,14 +7,13 @@
 --
 --   Todo.KINDS = { "undercut", "expired", "ending", "ended", "mail", "scan", "craft", "deal" }
 --       in the order they are shown.
---   Todo.On(key) -> bool, Todo.SetOn(key, on) -> bool     a kind that is off is nowhere
---   Todo.Hours() -> 1-24, Todo.SetHours(n) -> the number that counts now
---       "ending soon": within so many hours
---   Todo.Age() -> 1-99, "hours" | "days", Todo.SetAge(n | nil, unit | nil) -> n, unit as they count now
---       prices are old after so long. In both, anything that isn't a number of 1 or more
---       changes nothing, and a number that is too big becomes the biggest.
+--   Todo.On(key) -> bool     a kind that is off is nowhere. The switches: Options.lua
+--   Todo.Hours() -> 1-24     "ending soon": within so many hours
+--   Todo.Age() -> 1-99, "hours" | "days"     prices are old after so long
 --   Todo.Scan() -> { at, ago, old } | nil    DaylightUI's last Full scan here: when (nil: never), that in
 --       words, and whether prices from then count as old. nil when DaylightUI can't tell.
+--   Todo.ScanColor(scan) -> { r, g, b }    the color for that time: from the player's first color
+--       right after a scan to the second one once prices count as old, and for never.
 --   Todo.List(only | nil) -> { row, ... }     the kinds that are on, in order. only = { [key] = true }:
 --       just these. A row:
 --       { key, state, title, line, short, brief, right, tip, icon, quality, itemID, recipeID, charKey,
@@ -75,30 +74,12 @@ function Todo.On(key)
     return isKind[key] == true and ns.Opt("todo." .. key) ~= false
 end
 
-function Todo.SetOn(key, on)
-    return isKind[key] == true and ns.SetOpt("todo." .. key, on and true or false)
-end
-
 function Todo.Hours()
     return whole(ns.Opt("todo.hours"), HOURS_MAX) or ns.DEFAULTS.todo.hours
 end
 
-function Todo.SetHours(n)
-    n = whole(n, HOURS_MAX)
-    if n and n ~= Todo.Hours() then ns.SetOpt("todo.hours", n) end
-    return Todo.Hours()
-end
-
 function Todo.Age()
     return whole(ns.Opt("todo.age"), AGE_MAX) or ns.DEFAULTS.todo.age, ns.Opt("todo.unit") == "hours" and "hours" or "days"
-end
-
-function Todo.SetAge(n, unit)
-    local age, was = Todo.Age()
-    n = whole(n, AGE_MAX)
-    if n and n ~= age then ns.SetOpt("todo.age", n) end
-    if (unit == "hours" or unit == "days") and unit ~= was then ns.SetOpt("todo.unit", unit) end
-    return Todo.Age()
 end
 
 ---------------------------------------------------------------------------
@@ -302,12 +283,29 @@ local function noPrices()
     return not (m and type(m.items) == "table" and next(m.items) ~= nil)
 end
 
+local function oldAfter()   -- in seconds
+    local n, unit = Todo.Age()
+    return n * (unit == "hours" and 3600 or 86400)
+end
+
 function Todo.Scan()
     local at, known = lastScan()
     if not known then return nil end
     if not at then return { ago = "none yet", old = true } end
-    local n, unit = Todo.Age()
-    return { at = at, ago = Maths.Ago(at), old = time() - at >= n * (unit == "hours" and 3600 or 86400) }
+    return { at = at, ago = Maths.Ago(at), old = time() - at >= oldAfter() }
+end
+
+local function rgb(path, default)
+    local c = ns.Opt(path)
+    if type(c) == "table" and type(c[1]) == "number" and type(c[2]) == "number" and type(c[3]) == "number" then return c end
+    return default
+end
+
+function Todo.ScanColor(scan)
+    local usual = ns.DEFAULTS.scanColor
+    local a, b = rgb("scanColor.new", usual.new), rgb("scanColor.old", usual.old)
+    local part = scan.at and math.max(0, math.min(1, (time() - scan.at) / oldAfter())) or 1
+    return { a[1] + (b[1] - a[1]) * part, a[2] + (b[2] - a[2]) * part, a[3] + (b[3] - a[3]) * part }
 end
 
 local PRESS = "Press Full scan at the auction house"

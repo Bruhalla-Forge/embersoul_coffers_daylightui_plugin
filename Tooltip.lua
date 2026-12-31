@@ -406,7 +406,7 @@ local function scanLine(out, itemID, ctx)
     -- no vendor price and never seen for sale: such as conjured food
     if facts.sellPrice == 0 and not price("GetUsual", itemID) and not price("GetLowest", itemID) then return end
     local scan = ns.Todo.Scan()
-    if scan then out[#out + 1] = { "Last full scan", scan.ago, scan.old and "WARN" or nil } end
+    if scan then out[#out + 1] = { "Last full scan", scan.ago, ns.Todo.ScanColor(scan) } end
 end
 
 local LINES = {
@@ -503,7 +503,9 @@ end
 -- DaylightUI's tooltips
 ---------------------------------------------------------------------------
 
+-- role: a name in API.Colors(), "accent", or a color of its own.
 local function roleColor(colors, role)
+    if type(role) == "table" then return role end
     if role == "accent" then return { API.Accent() } end
     return colors[role or "VALUE"] or colors.VALUE
 end

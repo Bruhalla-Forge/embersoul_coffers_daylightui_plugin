@@ -33,7 +33,7 @@ local W, H = 960, 642
 local WAIT = 0.3          -- seconds a page waits for more changes before it is filled again
 
 local TABS = {
-    { id = "overview", text = "Overview", options = "window" },
+    { id = "overview", text = "Overview", options = "todo" },
     { id = "ledger", text = "Ledger", options = "data" },
     { id = "prices", text = "Prices", options = "tooltips" },
     { id = "make", text = "What to make", options = "professions" },

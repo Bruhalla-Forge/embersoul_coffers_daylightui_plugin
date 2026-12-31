@@ -130,8 +130,11 @@
 --       color. tip and line are asked each time the tooltip opens. At file load.
 --   D.HeaderNote(make, fill) -> { Paint() } | nil
 --       A piece of ours right of the Full scan link in that header. make(window) -> frame,
---       once. fill(frame) -> bool, whether it shows: after each repaint of the header, so at
---       least once a minute while the window is open, and at Paint(). At file load.
+--       once. fill(frame, try) -> bool, whether it shows: after each repaint of the header, so
+--       at least once a minute while the window is open, and at Paint(). It sets the frame's
+--       width. Where that would reach the tabs, fill is asked again: try 1 is beside the link,
+--       2 right of the window's title instead, 3 and 4 there too, for shorter words. Where
+--       even those lie over a tab it isn't shown. At file load.
 --   D.BagIcon{ key, icon, tip, line, onClick, wanted } -> { Layout(), Shown() } | nil
 --       icon: white on a clear ground, since DaylightUI draws it small and tints it.
 --       In the bag window's icon row, beside the search box. At file load. During a fight
@@ -1332,18 +1335,46 @@ function D.HeaderNote(make, fill)
     if not works(windowPart) or not isFn(make) or not isFn(fill) then return nil end
     local part = auctionPart("daylight.headernote", "The time since your last full scan in the auction window")
     if not works(part) or not part.Need(AH.Window, { "Header" }, "Window") then return nil end
-    local note, frame = {}, nil
+    local GAP = 10           -- kept free before the first tab
+    local note, frame, beside = {}, nil, nil
+    -- whether the piece, as wide as it is now, ends before the first tab
+    local function fits(gap)
+        local tab = AH.Window.frame.tabs
+        tab = type(tab) == "table" and tab[1]
+        local right, left = frame:GetRight(), type(tab) == "table" and tab:GetLeft()
+        return not (right and left) or right + (gap or GAP) <= left
+    end
     note.Paint = part.Guard(function()
-        if frame then frame:SetShown(fill(frame) == true) end
+        if not frame then return end
+        local title = AH.Window.frame.title
+        frame:ClearAllPoints()
+        frame:SetPoint("LEFT", beside, "RIGHT", 0, 0)
+        local shown = fill(frame, 1) == true
+        if shown and type(title) == "table" and not fits() then
+            -- the title's own box reaches to the tabs, so its words are measured
+            frame:ClearAllPoints()
+            frame:SetPoint("LEFT", title, "LEFT", math.ceil(title:GetStringWidth()), 0)
+            for try = 2, 4 do
+                shown = fill(frame, try) == true
+                if not shown or fits() then break end
+            end
+            shown = shown and fits(0)
+        end
+        frame:SetShown(shown)
     end, "the last scan in the auction window")
     whenBuilt(part.Guard(function()
         local link = AH.Window.scanLink
         if type(link) ~= "table" then return part:Disable("this DaylightUI has no Window.scanLink") end
         frame = make(AH.Window.frame)
         -- the text: the link around it keeps its first width when the font changes
-        frame:SetPoint("LEFT", type(link.text) == "table" and link.text or link, "RIGHT", 0, 0)
+        beside = type(link.text) == "table" and link.text or link
         part:OnOff(function() frame:Hide() end)
         part.Hook(AH.Window, "Header", note.Paint)
+        -- an icon that comes or goes in the header moves the tabs
+        if isFn(Win.FitTabs) then
+            part.Hook(Win, "FitTabs", function(f) if f == AH.Window.frame then note.Paint() end end)
+        end
+        D.Style(note.Paint, "the last scan in the auction window")   -- after the frame's own text has its new size
         note.Paint()
     end, "the last scan in the auction window"), "the last scan in the auction window")
     return note

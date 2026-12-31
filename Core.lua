@@ -67,6 +67,7 @@ ns.DEFAULTS = {
     view = { days = 14, ledger = "list", by = "day", prices = 30 },   -- days: the range Overview and Ledger share, 0 for all time
     todo = { undercut = true, expired = true, ending = true, ended = true, mail = true, scan = true, craft = true, deal = true,
              hours = 1, age = 2, unit = "days" },   -- what shows under "What to do now"; hours: ending soon; age and unit: old prices
+    scanColor = { new = { 0.55, 0.85, 0.55 }, old = { 0.95, 0.55, 0.22 } },   -- the time since the last full scan: new right after one, old once prices are old (todo.age), mixed between
 }
 
 ---------------------------------------------------------------------------
@@ -592,7 +593,7 @@ function ns.SetOpt(path, value)
 end
 
 -- Opens our section of DaylightUI's options. page: "tooltips" | "auctions" |
--- "professions" | "window" | "data", or nil for the first one.
+-- "todo" | "professions" | "window" | "data", or nil for the first one.
 function ns.OpenOptions(page)
     local open = ns.API and ns.API.OpenOptions
     local where = page and (ns.MODULE .. "." .. page) or ("plugin:" .. ADDON)

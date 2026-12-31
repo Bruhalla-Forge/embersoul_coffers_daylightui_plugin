@@ -45,7 +45,7 @@ A panel on the right of DaylightUI's auction window, on every tab, with six view
 
 The Buy tab also gets a **Deals only** switch. It uses DaylightUI's own Deal price.
 
-At the top of the auction window, beside **Full scan**, you see how long ago your last full scan was. It turns orange once your prices count as old.
+At the top of the auction window, beside **Full scan**, you see how long ago your last full scan was. It fades from green to orange as your prices get old. You pick both colors and how long that takes, in the options under Auction house.
 
 ### The Coffers window
 
@@ -57,7 +57,7 @@ At the top of the auction window, beside **Full scan**, you see how long ago you
 | **What to make** | The recipes of all your characters on this market, with cost, sale price, profit, margin and sales per day, and the full sum for one or for as many as you want to make |
 | **Shopping** | The same shopping list, wherever you are |
 
-**What to do now** lists undercut auctions, expired ones to repost, auctions ending soon, auctions that ended on any of your characters, waiting mail, an old full scan, the best craft and the best deal. **Choose what shows** has a switch for each, and lets you set how far ahead "ending soon" looks and when prices count as old.
+**What to do now** lists undercut auctions, expired ones to repost, auctions ending soon, auctions that ended on any of your characters, waiting mail, an old full scan, the best craft and the best deal. The options have a page for it, with a switch for each, how far ahead "ending soon" looks and when prices count as old. **Choose what shows** on the Overview opens that page.
 
 **What to make** and the profits in DaylightUI's profession window go by the newest prices or by usual prices. One choice in the options, under Professions, sets both. The profession window shows the profit of a whole craft, the list in What to make that of one item.
 

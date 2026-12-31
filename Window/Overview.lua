@@ -6,7 +6,7 @@
 -- a full row for each thing to do and a small grey line for each kind with nothing right now,
 -- and under it as many of the newest entries as there is room for. The right side is laid out
 -- again only when its set of rows changes. Without any data every part keeps its place, in
--- grey. The box "Choose what shows" has a switch for each kind of thing to do.
+-- grey. "Choose what shows" opens the options, with a switch for each kind of thing to do.
 
 local ADDON, ns = ...
 if ns.idle then return end
@@ -16,7 +16,7 @@ local Charts, Maths, Window = ns.Charts, ns.Maths, ns.Window
 local Goal, Todo, Kit = ns.Goal, ns.Todo, ns.Kit
 local ink, newText = Kit.Ink, Kit.Text
 
-local floor, ceil, max, min = math.floor, math.ceil, math.max, math.min
+local floor, max, min = math.floor, math.max, math.min
 
 local EDGE = Kit.EDGE
 local SEP = "  \194\183  "
@@ -46,7 +46,7 @@ local USUAL = { ["in"] = { "ahSale", "vendorSale", "loot", "quest", "mailPlayer"
 local EXAMPLES = { "loot", "vendorSale", "repair", "quest" }
 
 local V = {}                          -- the page's pieces
-local layRight, openChoose
+local layRight
 
 local function guard(fn, where) return ns.Guard(fn, "overview " .. where) end
 
@@ -503,7 +503,7 @@ layRight = function()
         end
         s:End()
         s:ScrollTo(at)
-        V.todoHead.Put("What to do now", nil, { link = { "Choose what shows", function() openChoose() end } })
+        V.todoHead.Put("What to do now", nil, { link = { "Choose what shows", function() ns.OpenOptions("todo") end } })
         V.recentHead.Put("Recent activity", nil, { link = { "Open the ledger", function() ledger() end } })
     end
     for i, r in ipairs(full) do fillTodo(V.full[i], r) end
@@ -525,104 +525,6 @@ for _, signal in ipairs({ "Opened", "Closed", "WindowOpened", "WindowClosed" }) 
     D.OnAuction(signal, function()
         ns.Debounce("overview auction house", 0, rightChanged, "overview auction house")
     end, "overview auction house")
-end
-
----------------------------------------------------------------------------
--- The box "Choose what shows"
----------------------------------------------------------------------------
-
-local BOX_W, SWITCH_ROW = 420, 33
-local NUMBER_W, UNIT_W, UNIT_RIGHT = 40, 84, 48   -- UNIT_RIGHT: from the row's end to the unit's
-local KINDS = {
-    undercut = "Undercut auctions", expired = "Expired auctions to repost", ending = "Auctions ending soon",
-    ended = "Ended auctions to collect", mail = "Mail waiting", scan = "Old prices", craft = "Best thing to craft",
-    deal = "Best deal to buy",
-}
-local box                             -- made on first use
-
-local function paintSwitches(f)
-    -- Large text needs a wider box.
-    local most = 0
-    for _, row in ipairs(f.rows) do
-        row.sw.SetOn(Todo.On(row.key))
-        ink(row.name, "TEXT")
-        if row.word then
-            ink(row.word, "LABEL")
-            most = max(most, row.name:GetUnboundedStringWidth() + row.word:GetUnboundedStringWidth())
-        end
-        if row.unit then ink(row.unit, "LABEL") end
-        if row.number and not row.number:HasFocus() then row.number:SetText(tostring((row.get()))) end
-    end
-    f:SetWidth(max(BOX_W, ceil(most) + 40 + UNIT_RIGHT + UNIT_W + NUMBER_W + 36))
-    f.age.Paint()
-end
-
--- A number that counts while it is typed. What isn't one goes back to the last that counted.
-local function numberFor(f, row, word, get, set, tip)
-    local edit = f.Input({ numeric = true, maxLetters = 2, onChange = guard(function(text, byPlayer)
-        local n = byPlayer and tonumber(text)
-        if n and n >= 1 then set(n) end
-    end, "number") })
-    row.number, row.get = edit, get
-    edit:SetSize(NUMBER_W, 26)
-    edit:SetPoint("RIGHT", row, "RIGHT", -(UNIT_RIGHT + UNIT_W + 8), 0)
-    edit:SetFrameLevel(row:GetFrameLevel() + 2)
-    ns.HookScript(edit, "OnEditFocusLost", function() edit:SetText(tostring((get()))) end, "overview number")
-    Kit.AddTip(edit, tip, nil, "overview number")
-    row.word = newText(row, "small", "RIGHT")
-    row.word:SetPoint("RIGHT", edit, "LEFT", -8, 0)
-    row.word:SetText(word)
-end
-
-local function makeSwitches(window)
-    local f = Kit.Box(window, { w = BOX_W, h = 64 + #Todo.KINDS * SWITCH_ROW, title = "Choose what shows", where = "overview choose box",
-                                onEnter = function(edit) edit:ClearFocus() end })
-    f.rows = {}
-    for i, key in ipairs(Todo.KINDS) do
-        local row = CreateFrame("Button", nil, f.body)
-        f.rows[i], row.key = row, key
-        row:SetHeight(SWITCH_ROW)
-        row:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, -(i - 1) * SWITCH_ROW)
-        row:SetPoint("RIGHT", f.body, "RIGHT", 0, 0)
-        if i > 1 then
-            local line = API.Rule(row)
-            line:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
-            line:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, 0)
-        end
-        row.name = newText(row, "small")
-        row.name:SetPoint("LEFT", row, "LEFT", 0, 0)
-        row.name:SetText(KINDS[key])
-        row.sw = API.Switch(row)
-        row.sw:SetPoint("RIGHT", row, "RIGHT", 0, 0)
-        row.sw:SetScript("OnClick", guard(function()
-            Todo.SetOn(key, not Todo.On(key))
-            row.sw.SetOn(Todo.On(key))
-        end, "switch"))
-        -- the whole row works as its switch
-        row:SetScript("OnClick", guard(function() row.sw:Click() end, "switch"))
-        if key == "ending" then
-            numberFor(f, row, "within", Todo.Hours, Todo.SetHours, "From 1 to 24 hours")
-            row.unit = newText(row, "small")
-            row.unit:SetPoint("LEFT", row, "RIGHT", -(UNIT_RIGHT + UNIT_W), 0)
-            row.unit:SetText("hours")
-        elseif key == "scan" then
-            numberFor(f, row, "after", Todo.Age, function(n) Todo.SetAge(n) end, "From 1 to 99")
-            f.age = Kit.Pick(row, {
-                w = UNIT_W, where = "overview old prices",
-                items = function() return { { key = "hours", text = "Hours" }, { key = "days", text = "Days" } } end,
-                current = function() return (select(2, Todo.Age())) end,
-                onPick = function(unit) Todo.SetAge(nil, unit) end,
-            })
-            f.age:SetPoint("RIGHT", row, "RIGHT", -UNIT_RIGHT, 0)
-        end
-    end
-    f.OnPaint = paintSwitches
-    return f
-end
-
-openChoose = function()
-    box = box or makeSwitches(V.page.win)
-    box.Open(V.page.win)
 end
 
 ---------------------------------------------------------------------------

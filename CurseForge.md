@@ -34,7 +34,7 @@ The Overview keeps an eye on eight things and tells you when one needs you:
 - The best thing to craft
 - The best deal
 
-Each one has its own switch. You choose how many hours ahead "ending soon" looks, and after how many hours or days prices count as old.
+Each one has its own switch in the options. You choose how many hours ahead "ending soon" looks, and after how many hours or days prices count as old.
 
 You can also set a **savings goal**, for one character or for all of them on this auction house. It shows how far along you are and about how many days are left.
 
@@ -52,7 +52,7 @@ A panel beside DaylightUI's auction window, with six views. It remembers which o
 
 The Buy tab also gets a **Deals only** switch. Both it and the Deals view use the Deal price you set in DaylightUI. For the item you open there, it also shows sales per day, how many you own, what yours cost, and the average price for the amount you're buying.
 
-At the top of the auction window, beside **Full scan**, you see how long ago your last full scan was. It turns orange once your prices count as old.
+At the top of the auction window, beside **Full scan**, you see how long ago your last full scan was. It fades from green to orange as your prices get old. You pick both colors and how long that takes, in the options under Auction house.
 
 ### The Ledger
 Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail and auctions, on every character you play. Look at all your characters on this auction house or just one, in five views:

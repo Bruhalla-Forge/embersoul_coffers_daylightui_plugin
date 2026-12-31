@@ -59,7 +59,7 @@ Coffers counts loot, vendors, repairs, quests, trades, travel, training, mail an
 
 | View | What it shows |
 |---|---|
-| **List** | Every entry, with a graph on top and totals by source or by zone. Click a bar to see that day. Small loot from the same hour and zone is one line that opens up |
+| **List** | Every entry, with a graph on top and totals by source or by zone. Click a bar to see that day. Loot from the same hour and zone is one line that opens up, and so are vendor sales made close together |
 | **Graph** | What you earned and spent, or your gold over time, by day, week or month |
 | **Days** | One line for each day, week or month, with its biggest source |
 | **Items** | The items you follow, or everything you bought and sold: how many, and what that earned and cost you |

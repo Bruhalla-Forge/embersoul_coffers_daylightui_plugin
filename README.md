@@ -8,7 +8,7 @@ A World of Warcraft addon for **WoW: Forever** (client 1.60.1, Interface 16001).
 
 It needs **DaylightUI 3.0.5 or newer** and does nothing without it. DaylightUI is made by a different author. This plugin is by **ExGadris**.
 
-This page describes version 0.6.0.
+This page describes version 0.6.1.
 
 ## What it does
 
@@ -63,7 +63,7 @@ At the top of the auction window, beside **Full scan**, you see how long ago you
 
 ### The ledger
 
-- **List:** every entry, with bars and totals by source or by zone. Click a bar to see that day. Search by item, player, quest or note, hide small amounts, and copy it into a spreadsheet. Small loot from the same hour and zone is one line that opens up.
+- **List:** every entry, with bars and totals by source or by zone. Click a bar to see that day. Search by item, player, quest or note, hide small amounts, and copy it into a spreadsheet. Loot from the same hour and zone is one line that opens up, and so are vendor sales made close together.
 - **Graph:** earned and spent, or your gold over time, by day, week or month. Click a bar to see its entries.
 - **Days:** one line per day, week or month, with the biggest source of each.
 - **Items:** the items you add yourself, or everything you bought and sold in the range, with how many and what that earned and cost you.

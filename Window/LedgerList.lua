@@ -7,9 +7,9 @@
 --
 -- The bars keep the whole range and light the picked days; the entries and the totals are of
 -- those days. The search box and the smallest amount only hide entries, and the bottom line
--- says how many are left. Small loot of one character, hour and zone is one line that opens
--- up. Archived entries are loaded by the link in the bottom line. Also the boxes for a note
--- and with the entries as text to copy.
+-- says how many are left. Loot of one character, hour and zone is one line that opens up,
+-- and so are vendor sales made close together. Archived entries are loaded by the link in
+-- the bottom line. Also the boxes for a note and with the entries as text to copy.
 
 local ADDON, ns = ...
 if ns.idle then return end
@@ -47,7 +47,9 @@ local NOT_RECORDED = "Entries from before zones were recorded, and gold that cam
 
 local state                    -- LP.State(), from the last fill
 local V = { list = {}, seen = 0, by = "source" }   -- the pieces; by: what the totals are split by
-local open = {}                -- the groups of loot that are open, by their key
+local open = {}                -- the entries whose group is open, by markKey
+local SALES_GAP = 300           -- vendor sales at most this many seconds apart are one line
+
 local loading = false          -- archived entries are being loaded
 local said                     -- an answer for the bottom line
 
@@ -305,8 +307,8 @@ end
 local function filterPick(host)
     local items = { { key = "least", title = true, text = "SMALLEST AMOUNT" } }
     for _, l in ipairs(LEAST) do items[#items + 1] = { key = l[1], text = l[2] } end
-    items[#items + 1] = { key = "loot", title = true, text = "LOOT" }
-    items[#items + 1] = { key = "group", text = "Group small loot" }
+    items[#items + 1] = { key = "lines", title = true, text = "LINES" }
+    items[#items + 1] = { key = "group", text = "Group loot and vendor sales" }
     return Kit.Pick(host, {
         where = "ledger list filter", w = Kit.SLOT, items = function() return items end, label = function() return "Filter" end,
         checked = function(key)
@@ -318,7 +320,7 @@ local function filterPick(host)
             LP.Set({ least = key })
         end,
         tip = { "The smallest amount hides entries from the list. The graph and the totals still count them.",
-            "Grouped loot is the loot of one hour and zone on one line that opens up. While you search, every entry has its own." },
+            "Grouping puts loot from the same hour and zone on one line, and vendor sales made close together on another. Click a line to see each entry. While you search, every entry has its own line." },
     })
 end
 
@@ -441,7 +443,7 @@ local function entryMenu(owner, e)
 end
 
 ---------------------------------------------------------------------------
--- The rows: entries, groups of loot, and what the list ends with
+-- The rows: entries, groups, and what the list ends with
 ---------------------------------------------------------------------------
 
 local hours = {}   -- a quarter of an hour -> the player's hour it is in
@@ -465,8 +467,29 @@ local function under(t, key)
     return v
 end
 
--- The rows of V.list. A row is the entry itself, or a group { members, copper, ... } of
--- the loot of one character, hour and zone, in the place of its newest entry.
+-- What may be grouped -> whether entry e, the next older one, still belongs to group g.
+local GROUPS = {
+    loot = function(g, e) return g.hour == hourOf(e.t) end,
+    -- One visit to a vendor: every sale soon after the one before, whatever the clock says.
+    vendorSale = function(g, e) return math.abs(g.last - e.t) <= SALES_GAP end,
+}
+
+-- A group stays open while any entry it was opened with is in it: its oldest one can be
+-- moved to another source, and older ones can be loaded.
+local function markKey(e)
+    return table.concat({ e.charKey, e.source, e.zone or "", e.t }, "|")
+end
+
+local function isOpen(g)
+    if next(open) == nil then return false end
+    for _, e in ipairs(g.members) do
+        if open[markKey(e)] then return true end
+    end
+    return false
+end
+
+-- The rows of V.list, newest first. A row is the entry itself, or a group { members,
+-- copper, ... } of one character, zone and source, in the place of its newest entry.
 local function entryRows()
     local rows = {}
     V.grouped = false
@@ -474,16 +497,17 @@ local function entryRows()
     local group = state.group and state.search == ""
     for _, e in ipairs(list) do
         e.inside = nil
-        if group and e.source == "loot" then
-            local zones = under(under(by, e.charKey), e.zone or "")
-            local hour = hourOf(e.t)
-            local g = zones[hour]
-            if not g then
-                g = { members = {}, copper = 0, t = e.t, charKey = e.charKey, zone = e.zone, source = "loot", hour = hour }
-                zones[hour] = g
+        local belongs = group and GROUPS[e.source]
+        if belongs then
+            local newest = under(under(by, e.charKey), e.source)
+            local g = newest[e.zone or ""]
+            if not g or not belongs(g, e) then
+                g = { members = {}, copper = 0, t = e.t, charKey = e.charKey, zone = e.zone, source = e.source, hour = hourOf(e.t) }
+                newest[e.zone or ""] = g
             end
             g.members[#g.members + 1] = e
             g.copper = g.copper + e.copper
+            g.last = e.t
             e.inside = g
         end
     end
@@ -495,11 +519,13 @@ local function entryRows()
             rows[#rows + 1] = e
         elseif g.members[1] == e then
             V.grouped = true
-            g.key = g.charKey .. "|" .. g.hour .. "|" .. (g.zone or "")
+            g.open = isOpen(g)
+            -- By the oldest sale, which stays the same while more are sold.
+            g.key = table.concat({ g.charKey, g.source, g.source == "loot" and g.hour or g.last, g.zone or "" }, "|")
             rows[#rows + 1] = g
-            if open[g.key] then
+            if g.open then
                 for _, x in ipairs(g.members) do
-                    x.dim = x.archived and true or nil
+                    x.dim = x.archived and not x.itemID or nil
                     rows[#rows + 1] = x
                 end
             end
@@ -539,7 +565,8 @@ local function loadOlder()
 end
 
 local function toggle(g)
-    open[g.key] = not open[g.key] or nil
+    local mark = not g.open or nil
+    for _, e in ipairs(g.members) do open[markKey(e)] = mark end
     paintRows(true)
 end
 
@@ -626,7 +653,7 @@ local function fillRow(b, row, cols)
     b.sign:SetShown(row.members ~= nil)
     b.times:Hide()
     if row.members then
-        b.sign:SetText(open[row.key] and "\226\128\147" or "+")
+        b.sign:SetText(row.open and "\226\128\147" or "+")
         ink(b.sign, "TEXT")
         put(b.sign, b, x, SIGN_W)
         x, w = x + SIGN_W, w - SIGN_W
@@ -678,9 +705,9 @@ local function groupTip(b, g)
         { "Last", Maths.When(g.t) },
         { "Character", V.who[g.charKey] and V.who[g.charKey].label or "?" },
         { "Zone", g.zone or "Not recorded" },
-        open[g.key] and "Click to put them on one line again." or "Click to see each of them.",
+        g.open and "Click to put them on one line again." or "Click to see each of them.",
     }
-    Kit.Tip(b, "Loot, " .. #g.members .. " times", lines, "ANCHOR_RIGHT")
+    Kit.Tip(b, Ledger.SourceLabel(g.source) .. ", " .. #g.members .. " times", lines, "ANCHOR_RIGHT")
 end
 
 local function rowTip(b, row)
@@ -917,7 +944,7 @@ local function words()
     else
         text = shown == 0 and "No entries" or shown == 1 and "1 entry" or Kit.Count(shown) .. " entries"
     end
-    return text .. (V.grouped and ", small loot grouped" or ""), tip, text
+    return text .. (V.grouped and ", some grouped" or ""), tip, text
 end
 
 -- The link behind the number of entries, while the archive has some of this range.
@@ -945,7 +972,7 @@ LP.AddView("list", {
     bottom = function()
         if #V.list == 0 then return {} end
         return { { text = "Copy as text", onClick = openCopy,
-            tip = "These entries as plain text, for a note or a spreadsheet. Grouped loot is written out one by one." } }
+            tip = "These entries as plain text, for a note or a spreadsheet. Grouped entries are written out one by one." } }
     end,
     signals = { "ArchiveChanged" },
 })

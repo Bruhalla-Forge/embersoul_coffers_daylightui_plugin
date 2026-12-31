@@ -323,8 +323,8 @@ local data = {
         { label = "Gold tracking", items = {
             { type = "toggle", key = "ledger.on", label = "Track gold",
               desc = "Records every gold change and where it came from. While it's off, changes aren't recorded." },
-            { type = "toggle", key = "ledger.group", label = "Group small loot",
-              desc = "In the Ledger's List, loot from the same hour and zone is one line that opens with a click." },
+            { type = "toggle", key = "ledger.group", label = "Group loot and vendor sales",
+              desc = "In the Ledger's List, loot from the same hour and zone is one line, and so are vendor sales made close together. Click a line to see each entry." },
         } },
         -- Both of these are saved with the ledger they apply to, like the days of prices below.
         { label = "Ledger entries", items = {

@@ -61,7 +61,7 @@ ns.DEFAULTS = {
     side = { on = true, open = true, buy = "shopping", sell = "price", auctions = "today", days = 30 },   -- the window beside the auction house, and its view for each tab
     shop = { group = "where" },   -- "where" | "recipe" | "none"
     pane = { on = true, folded = false },
-    ledger = { on = true, group = true, least = 0 },   -- group: loot of one hour and zone on one line; least: hide smaller amounts, in copper
+    ledger = { on = true, group = true, least = 0 },   -- group: loot, and vendor sales, that belong together on one line; least: hide smaller amounts, in copper
     open = { minimap = true, auction = true, bags = true, angle = 215 },   -- ways to open the window; angle: the minimap button's place
     make = { losses = true, now = false, busy = false, prices = "newest" },   -- filters on the What to make page; losses: hide what loses money; prices: "newest" (as DaylightUI's profession window) | "usual"
     view = { days = 14, ledger = "list", by = "day", prices = 30 },   -- days: the range Overview and Ledger share, 0 for all time
